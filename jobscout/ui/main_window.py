@@ -14,7 +14,12 @@ import customtkinter as ctk
 
 from jobscout import db, matcher, paths
 from jobscout.scraper import scrape_all
-from jobscout.text_clean import clean_job_description, extract_salary_text
+from jobscout.text_clean import (
+    append_php_conversion,
+    clean_job_description,
+    extract_salary_text,
+    get_php_rates,
+)
 from jobscout.ui import theme
 from jobscout.ui.ai_modal import AiFilterModalController
 from jobscout.ui.settings_modal import SettingsModal
@@ -81,6 +86,17 @@ class JobScoutApp:
         self._load_profiles()
         self._load_jobs()
         self._update_sort_headings()
+        self._warm_fx_rates()
+
+    def _warm_fx_rates(self):
+        def _worker():
+            rates = get_php_rates()
+            if rates:
+                try:
+                    self.root.after(0, self._refresh_tree)
+                except tk.TclError:
+                    pass
+        threading.Thread(target=_worker, daemon=True, name="JobScoutFX").start()
 
     # ------------------------------------------------------------------ header
     def _build_top_bar(self):
@@ -815,11 +831,11 @@ class JobScoutApp:
                 score = int(job.get("match_score", 0) or 0)
             except (TypeError, ValueError):
                 score = 0
-            salary_display = (
+            salary_raw = (
                 str(job.get("salary", "") or "").strip()
                 or extract_salary_text(job.get("description", "") or "")
-                or "—"
             )
+            salary_display = append_php_conversion(salary_raw) if salary_raw else "—"
             self.tree.insert(
                 "", "end", iid=iid,
                 values=(
@@ -1021,7 +1037,7 @@ class JobScoutApp:
         )
         if salary_text:
             self.preview_salary_label.configure(
-                text=salary_text, fg_color="#143524", text_color=SUCCESS,
+                text=append_php_conversion(salary_text), fg_color="#143524", text_color=SUCCESS,
             )
         else:
             self.preview_salary_label.configure(

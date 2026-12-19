@@ -193,3 +193,99 @@ def extract_salary_text(text: str) -> str:
             continue
         return format_salary_range(min_num, max_num, curr, period_raw)
     return ""
+
+
+_PHP_RATES_CACHE = None
+
+_FX_SYMBOL_TO_CODE = {
+    "$": "USD",
+    "USD": "USD",
+    "€": "EUR",
+    "EUR": "EUR",
+    "£": "GBP",
+    "GBP": "GBP",
+    "A$": "AUD",
+    "AUD": "AUD",
+    "C$": "CAD",
+    "CAD": "CAD",
+    "S$": "SGD",
+    "SGD": "SGD",
+    "NZ$": "NZD",
+    "NZD": "NZD",
+}
+
+_FX_SALARY_RE = re.compile(
+    r"^\s*(?P<curr>A\$|C\$|S\$|NZ\$|\$|€|£|USD|EUR|GBP|AUD|CAD|SGD|NZD)\s*"
+    r"(?P<min>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?P<min_k>[kK])?"
+    r"(?:\s*(?:-|–|—|to)\s*"
+    r"(?:A\$|C\$|S\$|NZ\$|\$|€|£|USD|EUR|GBP|AUD|CAD|SGD|NZD)?\s*"
+    r"(?P<max>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?P<max_k>[kK])?)?"
+    r"(?P<unit>\s*/\s*(?:yr|mo|hr|wk|day))?",
+    re.IGNORECASE,
+)
+
+
+def get_php_rates() -> dict:
+    """Fetch PHP base FX rates from open.er-api.com (cached in memory per session)."""
+    global _PHP_RATES_CACHE
+    if _PHP_RATES_CACHE is not None:
+        return _PHP_RATES_CACHE
+    try:
+        import requests
+        resp = requests.get("https://open.er-api.com/v6/latest/PHP", timeout=8)
+        resp.raise_for_status()
+        payload = resp.json()
+        rates = payload.get("rates") if isinstance(payload, dict) else None
+        if isinstance(rates, dict) and rates:
+            _PHP_RATES_CACHE = rates
+            return _PHP_RATES_CACHE
+    except Exception:
+        pass
+    _PHP_RATES_CACHE = {}
+    return _PHP_RATES_CACHE
+
+
+def _format_php_amount(amount: float) -> str:
+    if amount >= 1_000_000:
+        return f"₱{amount / 1_000_000:.2f}M".replace(".00M", "M")
+    if amount >= 10_000:
+        return f"₱{round(amount / 1000)}k"
+    return f"₱{round(amount):,}"
+
+
+def append_php_conversion(salary_text: str, rates: dict | None = None) -> str:
+    """Append approximate PHP conversion in parentheses after a non-PHP salary."""
+    raw = str(salary_text or "").strip()
+    if not raw or "₱" in raw or "PHP" in raw.upper() or "(≈" in raw:
+        return raw
+    active_rates = rates if rates is not None else (_PHP_RATES_CACHE or {})
+    if not active_rates:
+        return raw
+    match = _FX_SALARY_RE.match(raw)
+    if not match:
+        return raw
+    code = _FX_SYMBOL_TO_CODE.get(match.group("curr").strip().upper())
+    if not code:
+        return raw
+    rate = active_rates.get(code)
+    try:
+        rate_f = float(rate)
+    except (TypeError, ValueError):
+        return raw
+    if rate_f <= 0:
+        return raw
+    try:
+        min_val = float(match.group("min").replace(",", "")) * (1000 if match.group("min_k") else 1)
+        max_raw = match.group("max")
+        max_val = (
+            float(max_raw.replace(",", "")) * (1000 if match.group("max_k") else 1)
+            if max_raw else 0.0
+        )
+    except ValueError:
+        return raw
+    unit = (match.group("unit") or "").replace(" ", "").lower()
+    php_min = min_val / rate_f
+    if max_val > 0 and max_val != min_val:
+        php_max = max_val / rate_f
+        return f"{raw} (≈ {_format_php_amount(php_min)}–{_format_php_amount(php_max)}{unit})"
+    return f"{raw} (≈ {_format_php_amount(php_min)}{unit})"
