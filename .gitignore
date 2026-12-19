@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db.bak
+config.json
+*.key
+*.log
+build/
+dist/
+*.spec
+installer/output/

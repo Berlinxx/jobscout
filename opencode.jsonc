@@ -1,0 +1,52 @@
+{
+  // JobScout project config (OpenCode v2 schema)
+  "$schema": "https://opencode.ai/config.json",
+  // Temporary working free default.
+  // Primary model flipped to "google/gemini-helium".
+  "model": "google/gemini-helium",
+  // Disable heavy/failing plugins inherited from global and C:\.opencode configs.
+  // Keep @tarquinen/opencode-dcp (id: opencode-dcp) enabled.
+  "plugins": [
+    "-oh-my-openagent",
+    "-supermemory",
+    "-opencode-codetime",
+    "-local.loop-mode.server",
+    "-opencode-pty",
+    "-opencode-vibeguard",
+    "-@angdrew/opencode-hashline-plugin",
+    "-@zenobius/opencode-skillful",
+    "-@lyculs/opencode-firecrawl",
+    "-opencode-firecrawl"
+  ],
+  "agents": {
+    "auditor": {
+      "description": "Read-only review for bugs, security issues, and regressions.",
+      "mode": "subagent",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "steps": 8,
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "tester": {
+      "description": "QA and Verification Engineer - writes/runs tests and linters, reports exact pass/fail counts.",
+      "mode": "subagent",
+      "model": "nvidia/qwen/qwen4-35b-a3b",
+      "steps": 45
+    },
+    "reviewer": {
+      "description": "Forensic Code Auditor - read-only diff review for races, safety regressions, and edge cases.",
+      "mode": "subagent",
+      "model": "nvidia/qwen/qwen4-35b-a3b",
+      "steps": 45,
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    }
+  },
+  "compaction": {
+    "auto": true
+  }
+}
