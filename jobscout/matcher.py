@@ -267,7 +267,23 @@ def format_top_jobs_ai_pack(jobs, profile, limit=12) -> str:
     ]
     if clean_entries:
         entries = clean_entries
-    entries = entries[:limit]
+    deduped = {}
+    order = []
+    for entry in entries:
+        job = entry[2]
+        key = (
+            str(job.get("company", "") or "").strip().lower(),
+            str(job.get("title", "") or "").strip().lower(),
+        )
+        is_google = "google.com/search" in str(job.get("url", "") or "").lower()
+        if key not in deduped:
+            deduped[key] = (entry, is_google)
+            order.append(key)
+        else:
+            prev_entry, prev_is_google = deduped[key]
+            if prev_is_google and not is_google:
+                deduped[key] = (entry, is_google)
+    entries = [deduped[k][0] for k in order][:limit]
     strong_count = sum(1 for entry in entries if entry[0] >= 25)
 
     summary = re.sub(

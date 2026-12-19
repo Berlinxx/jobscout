@@ -770,6 +770,23 @@ class JobScoutApp:
                     continue
             visible.append(job)
 
+        deduped_visible = {}
+        visible_order = []
+        for job in visible:
+            key = (
+                str(job.get("company", "") or "").strip().lower(),
+                str(job.get("title", "") or "").strip().lower(),
+            )
+            is_google = "google.com/search" in str(job.get("url", "") or "").lower()
+            if key not in deduped_visible:
+                deduped_visible[key] = (job, is_google)
+                visible_order.append(key)
+            else:
+                prev_job, prev_is_google = deduped_visible[key]
+                if prev_is_google and not is_google:
+                    deduped_visible[key] = (job, is_google)
+        visible = [deduped_visible[k][0] for k in visible_order]
+
         try:
             visible.sort(
                 key=lambda job: self._sort_value(job, self.sort_column),
@@ -1003,7 +1020,9 @@ class JobScoutApp:
             if str(warning).strip()
         ]
         job_url_low = str(job.get("url", "") or "").lower()
-        if any(dom in job_url_low for dom in ("jobleads.com", "jobgether.com", "praxy.me")):
+        if "google.com/search" in job_url_low:
+            warnings.append("Generic Google Jobs link — try Find Direct")
+        elif any(dom in job_url_low for dom in ("jobleads.com", "jobgether.com", "praxy.me")):
             warnings.append("Aggregator link — may redirect or expire; try Find Direct if broken")
         self.preview_warnings_var.set(
             "⚠ " + "  ·  ".join(warnings) if warnings else ""
@@ -1256,6 +1275,9 @@ class JobScoutApp:
         url = str(job.get("url", "") or "").strip()
         if not url:
             self._set_message("This job does not have a link.", WARNING)
+            return
+        if "google.com/search" in url.lower():
+            self._find_direct_posting()
             return
         try:
             opened = webbrowser.open(url, new=2)

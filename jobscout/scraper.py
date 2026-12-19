@@ -398,8 +398,10 @@ def _pick_best_apply_url(item: dict) -> str:
 
     def _score(url: str) -> tuple[int, int]:
         low = url.lower()
-        if any(dom in low for dom in _AGGREGATOR_DOMAINS):
+        if "google.com/search" in low:
             return (0, 0)
+        if any(dom in low for dom in _AGGREGATOR_DOMAINS):
+            return (1, 0)
         if any(dom in low for dom in _PREFERRED_APPLY_DOMAINS):
             return (3, 0)
         return (2, 0)

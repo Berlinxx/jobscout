@@ -363,12 +363,30 @@ def _resolve_profile_id(profile_id, job=None):
 
 def insert_job(job: dict, profile_id=None) -> bool:
     pid = _resolve_profile_id(profile_id, job)
+    company_norm = str(job.get("company", "") or "").strip().lower()
+    title_norm = str(job.get("title", "") or "").strip().lower()
+    new_url = str(job.get("url", "") or "").strip()
     columns = ("profile_id",) + JOB_COLUMNS
     values = [pid] + [job.get(column, "") for column in JOB_COLUMNS]
     values[9] = job.get("match_score", 0)
     values[10] = job.get("status", "new")
     conn = get_conn()
     try:
+        if company_norm and title_norm:
+            existing = conn.execute(
+                "SELECT id, url FROM jobs WHERE profile_id = ? "
+                "AND lower(trim(company)) = ? AND lower(trim(title)) = ? LIMIT 1",
+                (pid, company_norm, title_norm),
+            ).fetchone()
+            if existing is not None:
+                old_url = str(existing["url"] or "").lower()
+                if "google.com/search" in old_url and new_url and "google.com/search" not in new_url.lower():
+                    conn.execute(
+                        "UPDATE jobs SET url = ? WHERE id = ?",
+                        (new_url, existing["id"]),
+                    )
+                    conn.commit()
+                return False
         cursor = conn.execute(
             f"INSERT OR IGNORE INTO jobs ({', '.join(columns)}) "
             f"VALUES ({', '.join('?' for _ in columns)})",
