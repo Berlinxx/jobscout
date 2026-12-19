@@ -40,7 +40,9 @@ def _get_api_key():
     config_key = config.get("nvidia_api_key") if isinstance(config, dict) else None
     key = str(config_key).strip() if isinstance(config_key, str) else ""
     if not key:
-        key = str(os.environ.get("NVIDIA_API_KEY") or "").strip()
+        raise AiFilterError(
+            "No NVIDIA API key configured. Add one in Settings or use 'No API Key? Use Any Free AI'."
+        )
     return key
 
 
