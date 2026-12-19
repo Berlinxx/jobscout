@@ -772,11 +772,12 @@ class AiFilterModalController:
 
         filters = value if isinstance(value, dict) else {}
         self._apply_filters_to_form(state, filters)
-        self._set_modal_status(
-            state,
-            "Filters ready in Custom Settings. Review or tweak them, then Save & Apply.",
-            theme.SUCCESS,
-        )
+        model_used = str(filters.get("model_used") or getattr(ai_filter, "last_model_used", "") or "").strip()
+        if model_used:
+            msg = f"Filters ready in Custom Settings (via {model_used}). Review, then Save & Apply."
+        else:
+            msg = "Filters ready in Custom Settings. Review or tweak them, then Save & Apply."
+        self._set_modal_status(state, msg, theme.SUCCESS)
 
     def _finish_busy(self, state):
         try:
