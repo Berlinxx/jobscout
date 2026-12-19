@@ -150,7 +150,15 @@ class JobScoutApp:
             border_width=0, font=FONT,
             command=self._delete_selected_profile,
         )
-        self.delete_profile_button.pack(side="left", padx=(0, 8))
+        self.delete_profile_button.pack(side="left", padx=(0, 6))
+
+        self.reset_jobs_button = ctk.CTkButton(
+            row, text="Reset Jobs", width=92, height=34,
+            fg_color="transparent", hover_color=INPUT, text_color=WARNING,
+            border_width=1, border_color=WARNING, font=FONT,
+            command=self._reset_profile_jobs,
+        )
+        self.reset_jobs_button.pack(side="left", padx=(0, 8))
 
         self.counter_var = tk.StringVar(value="0 jobs")
         self.status_var = tk.StringVar(value="Ready")
@@ -532,6 +540,10 @@ class JobScoutApp:
         theme.attach_tooltip(self.settings_button, "Open JobScout settings (optional API key).")
         theme.attach_tooltip(self.scan_button, "Fetch fresh listings and score them against this profile.")
         theme.attach_tooltip(self.delete_profile_button, "Delete the selected profile and its saved jobs.")
+        theme.attach_tooltip(
+            self.reset_jobs_button,
+            "Clear all jobs for this profile so you can re-scan fresh. Keeps profile settings and API keys.",
+        )
         # Filter bar
         theme.attach_tooltip(self.remote_switch, "Show only jobs that mention remote work.")
         theme.attach_tooltip(
@@ -647,6 +659,32 @@ class JobScoutApp:
             self.profile_var.set(self.profile_rows[0])
         self._apply_selected_profile()
         self._load_jobs()
+
+    def _reset_profile_jobs(self):
+        if not self.profile or self.profile.get("id") is None:
+            self._set_message("Select a profile first.", WARNING)
+            return
+        profile_name = str(self.profile.get("name", "") or "this profile")
+        profile_id = int(self.profile["id"])
+        confirmed = messagebox.askyesno(
+            "Reset Jobs",
+            f"Clear all jobs for '{profile_name}'?\n\n"
+            "This removes Inbox, Saved, Applied, and Hidden jobs for this profile only. "
+            "Your profile settings, keywords, other profiles, and API keys will NOT be deleted.",
+            parent=self.root,
+        )
+        if not confirmed:
+            return
+        try:
+            count = db.clear_profile_jobs(profile_id)
+            self.jobs = []
+            self.filtered_jobs = []
+            self._job_total = 0
+            self._clear_preview()
+            self._refresh_tree()
+            self._set_message(f"Cleared {count} jobs for '{profile_name}'.", SUCCESS)
+        except Exception:
+            self._error("Could not clear jobs for this profile")
 
     def _delete_selected_profile(self):
         name = str(self.profile_var.get() or "").strip()

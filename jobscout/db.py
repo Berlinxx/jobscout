@@ -552,6 +552,20 @@ def list_jobs_filtered(
         conn.close()
 
 
+def clear_profile_jobs(profile_id: int) -> int:
+    """Delete all stored jobs for the given profile_id only; returns deleted row count."""
+    conn = get_conn()
+    try:
+        cursor = conn.execute(
+            "DELETE FROM jobs WHERE profile_id = ?",
+            (int(profile_id),),
+        )
+        conn.commit()
+        return int(cursor.rowcount or 0)
+    finally:
+        conn.close()
+
+
 if __name__ == "__main__":
     init_db()
     seed_profiles()
