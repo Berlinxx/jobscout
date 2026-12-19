@@ -1,6 +1,5 @@
 """AI / Manual profile modal: upload resume, build filters with AI, manual fallback."""
 
-import json
 import os
 import queue
 import threading
@@ -23,6 +22,14 @@ SAMPLE_PROFILE_TEXT = (
 )
 
 SHIFT_CHOICES = ["Any", "day", "night", "flexible"]
+EXPERIENCE_CHOICES = ["Entry / Junior", "Mid", "Senior", "Any"]
+EXPERIENCE_TO_LEVEL = {
+    "Entry / Junior": "entry",
+    "Mid": "mid",
+    "Senior": "senior",
+    "Any": "any",
+}
+LEVEL_TO_EXPERIENCE = {value: label for label, value in EXPERIENCE_TO_LEVEL.items()}
 
 
 def _split_keywords(raw):
@@ -92,7 +99,7 @@ class AiFilterModalController:
         modal.configure(fg_color=theme.BG)
         modal.transient(app.root)
         modal.resizable(True, True)
-        modal.minsize(680, 720)
+        modal.minsize(680, 520)
         modal.protocol("WM_DELETE_WINDOW", self.close)
         modal.bind("<Escape>", lambda _event: self.close())
 
@@ -111,8 +118,7 @@ class AiFilterModalController:
         frame = ctk.CTkFrame(modal, fg_color=theme.BG)
         frame.pack(fill="both", expand=True, padx=18, pady=16)
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(2, weight=3)
-        frame.rowconfigure(5, weight=2)
+        frame.rowconfigure(2, weight=1)
 
         ctk.CTkLabel(
             frame,
@@ -167,7 +173,7 @@ class AiFilterModalController:
         input_text.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 8))
 
         resume_buttons = ctk.CTkFrame(tab_resume, fg_color="transparent")
-        resume_buttons.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
+        resume_buttons.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 8))
         self.sample_button = ctk.CTkButton(
             resume_buttons, text="Load Sample", width=120, height=34,
             fg_color=theme.INPUT, hover_color=theme.BORDER, text_color=theme.TEXT,
@@ -181,9 +187,71 @@ class AiFilterModalController:
         )
         self.build_button.pack(side="left", padx=(8, 0))
 
+        # External AI Bypass (zero API key required)
+        bypass_frame = ctk.CTkFrame(
+            tab_resume, fg_color=theme.BG, corner_radius=8,
+            border_width=1, border_color=theme.BORDER,
+        )
+        bypass_frame.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 12))
+        bypass_frame.grid_columnconfigure(0, weight=1)
+
+        bypass_header = ctk.CTkFrame(bypass_frame, fg_color="transparent")
+        bypass_header.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        bypass_header.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            bypass_header, text="No API Key? Use Any Free AI (3 Steps)",
+            font=theme.HEADING_FONT, text_color=theme.TEXT, anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        self.copy_prompt_button = ctk.CTkButton(
+            bypass_header, text="1. Copy Resume Prompt", width=184, height=30,
+            fg_color=theme.INPUT, hover_color=theme.BORDER, text_color=theme.TEXT,
+            font=theme.FONT, command=self.copy_external_prompt,
+        )
+        self.copy_prompt_button.grid(row=0, column=1, sticky="e")
+
+        ctk.CTkLabel(
+            bypass_frame, text="2. Paste the AI's JSON Reply Here",
+            font=theme.FONT, text_color=theme.MUTED, anchor="w",
+        ).grid(row=1, column=0, sticky="w", padx=10, pady=(0, 2))
+
+        paste_row = ctk.CTkFrame(bypass_frame, fg_color="transparent")
+        paste_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+        paste_row.grid_columnconfigure(0, weight=1)
+        paste_text = ctk.CTkTextbox(
+            paste_row, height=64, wrap="word", font=theme.FONT,
+            fg_color=theme.INPUT, text_color=theme.TEXT,
+            border_color=theme.BORDER, border_width=1, corner_radius=6,
+        )
+        paste_text.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self._paste_placeholder = "Paste the { ... } block returned by Gemini, ChatGPT, or Claude"
+        paste_text.insert("1.0", self._paste_placeholder)
+        paste_text.configure(text_color=theme.MUTED)
+        def _clear_paste_placeholder(_event=None):
+            try:
+                if paste_text.get("1.0", "end-1c").strip() == self._paste_placeholder:
+                    paste_text.delete("1.0", "end")
+                    paste_text.configure(text_color=theme.TEXT)
+            except tk.TclError:
+                pass
+        def _restore_paste_placeholder(_event=None):
+            try:
+                if not paste_text.get("1.0", "end-1c").strip():
+                    paste_text.insert("1.0", self._paste_placeholder)
+                    paste_text.configure(text_color=theme.MUTED)
+            except tk.TclError:
+                pass
+        paste_text.bind("<FocusIn>", _clear_paste_placeholder, add="+")
+        paste_text.bind("<FocusOut>", _restore_paste_placeholder, add="+")
+        self.apply_json_button = ctk.CTkButton(
+            paste_row, text="3. Fill Settings from Reply", width=188, height=34,
+            fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER, text_color="#ffffff",
+            font=theme.FONT, command=self.apply_pasted_json,
+        )
+        self.apply_json_button.grid(row=0, column=1, sticky="ns")
+
         # --------------------------------------------- Tab 2: Custom Settings
         tab_custom.grid_columnconfigure(1, weight=1)
-        tab_custom.grid_rowconfigure(6, weight=1)
+        tab_custom.grid_rowconfigure(7, weight=1)
 
         def custom_label(text, row, sticky="w", pady=5):
             ctk.CTkLabel(
@@ -237,67 +305,108 @@ class AiFilterModalController:
         )
         self.shift_menu.grid(row=4, column=1, sticky="w", padx=(0, 12), pady=5)
 
+        custom_label("Experience Level", 5)
+        self.experience_var = tk.StringVar(value="Entry / Junior")
+        self.experience_menu = ctk.CTkOptionMenu(
+            tab_custom, values=EXPERIENCE_CHOICES, variable=self.experience_var,
+            width=160, height=34, fg_color=theme.INPUT, button_color=theme.INPUT,
+            button_hover_color=theme.BORDER, text_color=theme.TEXT,
+            dropdown_fg_color=theme.PANEL, dropdown_hover_color=theme.BORDER,
+            dropdown_text_color=theme.TEXT,
+        )
+        self.experience_menu.grid(row=5, column=1, sticky="w", padx=(0, 12), pady=5)
+
         ctk.CTkLabel(
             tab_custom, text="Notes / Summary for AI", font=theme.FONT,
             text_color=theme.MUTED, anchor="nw",
-        ).grid(row=5, column=0, sticky="nw", padx=(12, 8), pady=(8, 2))
+        ).grid(row=6, column=0, sticky="nw", padx=(12, 8), pady=(8, 2))
         notes_box = ctk.CTkTextbox(
             tab_custom, height=110, wrap="word", font=theme.FONT,
             fg_color=theme.INPUT, text_color=theme.TEXT,
             border_color=theme.BORDER, border_width=1, corner_radius=8,
         )
-        notes_box.grid(row=6, column=0, columnspan=2, sticky="nsew", padx=12, pady=(2, 8))
+        notes_box.grid(row=7, column=0, columnspan=2, sticky="nsew", padx=12, pady=(2, 8))
         ctk.CTkFrame(tab_custom, fg_color="transparent", height=4).grid(
-            row=7, column=0, columnspan=2
+            row=8, column=0, columnspan=2
         )
 
         # ---------------------------------------------- Bottom status / save
-        status_var = tk.StringVar(
-            value="Upload a resume, paste text, or fill in Custom Settings manually."
-        )
+        if editing_profile:
+            status_var = tk.StringVar(
+                value=(
+                    f"Editing “{editing_profile.get('name', '')}”. "
+                    "Adjust the saved filters, then Update Profile."
+                )
+            )
+        else:
+            status_var = tk.StringVar(
+                value="Upload a resume, paste text, or fill in Custom Settings manually."
+            )
         status_label = ctk.CTkLabel(
             frame, textvariable=status_var, font=theme.FONT, text_color=theme.MUTED,
             anchor="w", justify="left", wraplength=760,
         )
         status_label.grid(row=3, column=0, sticky="ew", pady=(0, 6))
 
-        preview_header = ctk.CTkFrame(frame, fg_color="transparent")
-        preview_header.grid(row=4, column=0, sticky="ew", pady=(0, 4))
-        preview_header.columnconfigure(0, weight=1)
-        ctk.CTkLabel(
-            preview_header, text="FILTER PREVIEW", font=theme.HEADING_FONT,
+        action_bar = ctk.CTkFrame(frame, fg_color="transparent")
+        action_bar.grid(row=4, column=0, sticky="ew")
+        action_bar.columnconfigure(0, weight=1)
+
+        summary_var = tk.StringVar(value="")
+        summary_label = ctk.CTkLabel(
+            action_bar, textvariable=summary_var, font=theme.FONT,
             text_color=theme.MUTED, anchor="w",
-        ).grid(row=0, column=0, sticky="w")
+        )
+        summary_label.grid(row=0, column=0, sticky="w")
+
         self.save_button = ctk.CTkButton(
-            preview_header, text="Save & Apply", width=140, height=36,
+            action_bar,
+            text="Update Profile" if editing_profile else "Save & Apply",
+            width=140, height=36,
             fg_color=theme.SUCCESS, hover_color="#16a34a", text_color="#04130a",
             font=theme.HEADING_FONT, command=self.save_filters,
         )
         self.save_button.grid(row=0, column=1, sticky="e")
 
-        preview_text = ctk.CTkTextbox(
-            frame, height=110, wrap="word", font=theme.MONO_FONT,
-            fg_color=theme.PANEL, text_color=theme.TEXT,
-            border_color=theme.BORDER, border_width=1, corner_radius=8,
+        # Hover tooltips
+        theme.attach_tooltip(self.upload_button, "Load a .pdf, .docx, or .txt resume into the text box.")
+        theme.attach_tooltip(self.build_button, "Use your configured NVIDIA API key to auto-fill filters.")
+        theme.attach_tooltip(
+            self.copy_prompt_button,
+            "Copies a ready-made prompt with your resume. Paste it into Gemini, ChatGPT, or Claude.",
         )
-        preview_text.grid(row=5, column=0, sticky="nsew")
-        preview_text.configure(state="disabled")
+        theme.attach_tooltip(
+            self.apply_json_button,
+            "Reads the pasted JSON and fills out the Custom Settings tab so you can review before saving.",
+        )
+        theme.attach_tooltip(self.save_button, "Save this profile and re-score matching jobs.")
+        theme.attach_tooltip(self.include_entry, "Comma-separated keywords you want matched in jobs.")
+        theme.attach_tooltip(self.exclude_entry, "Comma-separated keywords to penalize or hide.")
+        theme.attach_tooltip(self.experience_menu, "Filter out roles above your target seniority level.")
+        theme.attach_tooltip(self.shift_menu, "Prefer day, night, or flexible shifts, or leave Any.")
 
         state.update({
             "input": input_text,
-            "preview": preview_text,
+            "paste_input": paste_text,
+            "summary_var": summary_var,
             "status_var": status_var,
             "status_label": status_label,
             "tabview": tabview,
             "notes": notes_box,
         })
+        for var in (
+            self.include_var, self.exclude_var, self.shift_var, self.remote_var,
+            self.experience_var,
+        ):
+            var.trace_add("write", lambda *_args: self._update_summary(state))
 
         if editing_profile:
             self._prefill_from_profile(state, editing_profile)
+            tabview.set("Custom Settings")
         elif app.profile:
             self.name_var.set("")
 
-        theme.clamp_toplevel(modal, 840, 880)
+        theme.clamp_toplevel(modal, 840, 640)
         modal.after(60, lambda: self._focus_modal(state))
         return modal
 
@@ -305,7 +414,10 @@ class AiFilterModalController:
         try:
             if self.state is state and state["window"].winfo_exists():
                 state["window"].lift()
-                state["input"].focus_set()
+                if state.get("editing_profile"):
+                    self.name_entry.focus_set()
+                else:
+                    state["input"].focus_set()
         except tk.TclError:
             pass
 
@@ -316,6 +428,10 @@ class AiFilterModalController:
         self.remote_var.set(bool(profile.get("remote_only", True)))
         shift = str(profile.get("shift_filter", "") or "").strip().lower()
         self.shift_var.set(shift if shift in ("day", "night", "flexible") else "Any")
+        level = str(profile.get("experience_level") or "entry").strip().lower()
+        self.experience_var.set(
+            LEVEL_TO_EXPERIENCE.get(level, "Entry / Junior")
+        )
         notes_box = state.get("notes")
         if notes_box is not None:
             try:
@@ -348,6 +464,82 @@ class AiFilterModalController:
             self._set_modal_status(state, "Sample resume/goals loaded.", theme.MUTED)
         except tk.TclError:
             pass
+
+    def _apply_filters_to_form(self, state, filters):
+        state["filters"] = filters
+        if filters.get("profile_name"):
+            self.name_var.set(str(filters["profile_name"]))
+        self.include_var.set(", ".join(filters.get("include_keywords", []) or []))
+        self.exclude_var.set(", ".join(filters.get("exclude_keywords", []) or []))
+        self.remote_var.set(bool(filters.get("remote_only", True)))
+        shift = str(filters.get("shift_filter", "") or "").strip().lower()
+        self.shift_var.set(shift if shift in ("day", "night", "flexible") else "Any")
+        level = str(filters.get("experience_level") or "entry").strip().lower()
+        if level in LEVEL_TO_EXPERIENCE:
+            self.experience_var.set(LEVEL_TO_EXPERIENCE[level])
+        notes_box = state.get("notes")
+        if notes_box is not None:
+            try:
+                notes_box.delete("1.0", "end")
+                notes_box.insert(
+                    "1.0", str(filters.get("summary_for_ai_pack", "") or "")
+                )
+            except tk.TclError:
+                pass
+        self.select_tab("Custom Settings")
+
+    def copy_external_prompt(self):
+        state = self.state
+        if state is None:
+            return
+        try:
+            raw = state["input"].get("1.0", "end-1c")
+        except tk.TclError:
+            return
+        if not str(raw or "").strip():
+            self._set_modal_status(
+                state, "Paste or upload your resume first, then copy the prompt.", theme.WARNING
+            )
+            return
+        prompt = ai_filter.build_external_ai_prompt(raw)
+        try:
+            win = state["window"]
+            win.clipboard_clear()
+            win.clipboard_append(prompt)
+            win.update()
+        except tk.TclError:
+            self._set_modal_status(state, "Could not copy prompt to clipboard.", theme.DANGER)
+            return
+        self._set_modal_status(
+            state,
+            "Prompt copied. Paste it into Gemini, ChatGPT, or Claude, then paste the JSON reply below.",
+            theme.SUCCESS,
+        )
+
+    def apply_pasted_json(self):
+        state = self.state
+        if state is None:
+            return
+        paste_box = state.get("paste_input")
+        if paste_box is None:
+            return
+        try:
+            raw = paste_box.get("1.0", "end-1c")
+        except tk.TclError:
+            return
+        if str(raw or "").strip() == getattr(self, "_paste_placeholder", ""):
+            raw = ""
+        try:
+            filters = ai_filter.parse_external_ai_json(raw)
+        except ai_filter.AiFilterError as exc:
+            self._set_modal_status(state, str(exc), theme.DANGER)
+            return
+        self._apply_filters_to_form(state, filters)
+        self._set_modal_status(
+            state,
+            "Pasted JSON applied in Custom Settings. Review or tweak, then Save & Apply.",
+            theme.SUCCESS,
+        )
 
     def upload_resume(self):
         state = self.state
@@ -435,6 +627,31 @@ class AiFilterModalController:
         try:
             if modal.winfo_exists():
                 modal.destroy()
+        except tk.TclError:
+            pass
+
+    def _update_summary(self, state):
+        """Human-readable filter counts for the bottom bar (never raw JSON)."""
+        summary_var = state.get("summary_var")
+        if summary_var is None:
+            return
+        parts = []
+        include = _split_keywords(self.include_var.get())
+        exclude = _split_keywords(self.exclude_var.get())
+        if include:
+            parts.append(f"{len(include)} include")
+        if exclude:
+            parts.append(f"{len(exclude)} exclude")
+        if bool(self.remote_var.get()):
+            parts.append("Remote")
+        shift = str(self.shift_var.get() or "").strip().lower()
+        if shift in ("day", "night", "flexible"):
+            parts.append(shift.capitalize())
+        experience = str(self.experience_var.get() or "").strip()
+        if experience and experience != "Entry / Junior":
+            parts.append(experience)
+        try:
+            summary_var.set(" · ".join(parts))
         except tk.TclError:
             pass
 
@@ -554,29 +771,7 @@ class AiFilterModalController:
             return
 
         filters = value if isinstance(value, dict) else {}
-        state["filters"] = filters
-        if filters.get("profile_name"):
-            self.name_var.set(str(filters["profile_name"]))
-        self.include_var.set(", ".join(filters.get("include_keywords", []) or []))
-        self.exclude_var.set(", ".join(filters.get("exclude_keywords", []) or []))
-        self.remote_var.set(bool(filters.get("remote_only", True)))
-        shift = str(filters.get("shift_filter", "") or "").strip().lower()
-        self.shift_var.set(shift if shift in ("day", "night", "flexible") else "Any")
-        notes_box = state.get("notes")
-        if notes_box is not None:
-            try:
-                notes_box.delete("1.0", "end")
-                notes_box.insert(
-                    "1.0", str(filters.get("summary_for_ai_pack", "") or "")
-                )
-            except tk.TclError:
-                pass
-        preview = state["preview"]
-        preview.configure(state="normal")
-        preview.delete("1.0", "end")
-        preview.insert("1.0", json.dumps(filters, indent=2))
-        preview.configure(state="disabled")
-        self.select_tab("Custom Settings")
+        self._apply_filters_to_form(state, filters)
         self._set_modal_status(
             state,
             "Filters ready in Custom Settings. Review or tweak them, then Save & Apply.",
@@ -624,6 +819,9 @@ class AiFilterModalController:
         shift = "" if shift_choice in ("any", "") else shift_choice
         if shift not in ("", "day", "night", "flexible"):
             shift = ""
+        experience_level = EXPERIENCE_TO_LEVEL.get(
+            str(self.experience_var.get() or ""), "entry"
+        )
 
         editing = state.get("editing_profile")
         notes_box = state.get("notes")
@@ -654,6 +852,7 @@ class AiFilterModalController:
                     remote_only,
                     shift,
                     summary_for_ai_pack=summary,
+                    experience_level=experience_level,
                 )
                 if name != original_name:
                     db.rename_profile(original_name, name)
@@ -665,6 +864,7 @@ class AiFilterModalController:
                     remote_only,
                     shift,
                     summary_for_ai_pack=summary,
+                    experience_level=experience_level,
                 )
             else:
                 db.create_profile(
@@ -674,6 +874,7 @@ class AiFilterModalController:
                     remote_only,
                     shift,
                     summary_for_ai_pack=summary,
+                    experience_level=experience_level,
                 )
         except Exception as exc:
             self.save_button.configure(state="normal")

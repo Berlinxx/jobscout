@@ -8,18 +8,18 @@ import customtkinter
 customtkinter.set_appearance_mode("dark")
 customtkinter.set_default_color_theme("blue")
 
-BG = "#121417"
-PANEL = "#1b1f24"
-INPUT = "#242a31"
-BORDER = "#2e3640"
-TEXT = "#e6edf3"
-MUTED = "#9aa5b1"
+BG = "#111318"
+PANEL = "#191d24"
+INPUT = "#222832"
+BORDER = "#2d3542"
+TEXT = "#eef2f7"
+MUTED = "#8f9bb0"
 ACCENT = "#3b82f6"
 ACCENT_HOVER = "#2563eb"
 SUCCESS = "#22c55e"
 WARNING = "#f59e0b"
 DANGER = "#ef4444"
-SELECTION = "#203c61"
+SELECTION = "#1e3a5f"
 
 FONT = ("Segoe UI", 13)
 HEADING_FONT = ("Segoe UI", 13, "bold")
@@ -159,3 +159,94 @@ def configure_style(root):
     style.configure("TPanedwindow", background=BG)
     style.configure("TSeparator", background=BORDER)
     configure_treeview_style(root)
+
+
+def attach_tooltip(widget, text, delay_ms=450):
+    """Attach a lightweight matte-dark hover tooltip to a Tk/CTk widget."""
+    message = str(text or "").strip()
+    if not message or widget is None:
+        return None
+    state = {"tip": None, "after_id": None}
+
+    def cancel():
+        after_id = state["after_id"]
+        if after_id is not None:
+            state["after_id"] = None
+            try:
+                widget.after_cancel(after_id)
+            except tk.TclError:
+                pass
+
+    def hide(_event=None):
+        cancel()
+        tip = state["tip"]
+        if tip is not None:
+            state["tip"] = None
+            try:
+                if tip.winfo_exists():
+                    tip.destroy()
+            except tk.TclError:
+                pass
+
+    def show():
+        state["after_id"] = None
+        if state["tip"] is not None:
+            return
+        try:
+            if not widget.winfo_exists():
+                return
+            tip = tk.Toplevel(widget)
+            tip.wm_overrideredirect(True)
+            tip.configure(bg=BORDER)
+            label = tk.Label(
+                tip,
+                text=message,
+                bg=INPUT,
+                fg=TEXT,
+                font=("Segoe UI", 10),
+                justify="left",
+                wraplength=280,
+                padx=8,
+                pady=5,
+            )
+            label.pack(padx=1, pady=1)
+            tip.update_idletasks()
+            tw = tip.winfo_reqwidth()
+            th = tip.winfo_reqheight()
+            sw = max(1, widget.winfo_screenwidth())
+            sh = max(1, widget.winfo_screenheight())
+            x = widget.winfo_rootx() + 10
+            y = widget.winfo_rooty() + widget.winfo_height() + 6
+            if x + tw > sw - 8:
+                x = sw - tw - 8
+            if y + th > sh - 8:
+                y = widget.winfo_rooty() - th - 6
+            x = max(8, x)
+            y = max(8, y)
+            tip.wm_geometry(f"+{x}+{y}")
+            try:
+                tip.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            state["tip"] = tip
+        except tk.TclError:
+            state["tip"] = None
+
+    def schedule(_event=None):
+        cancel()
+        try:
+            state["after_id"] = widget.after(int(delay_ms), show)
+        except tk.TclError:
+            pass
+
+    for seq, handler in (
+        ("<Enter>", schedule),
+        ("<Leave>", hide),
+        ("<ButtonPress>", hide),
+        ("<Destroy>", hide),
+    ):
+        try:
+            widget.bind(seq, handler, add="+")
+        except tk.TclError:
+            pass
+    return state

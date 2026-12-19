@@ -1,11 +1,38 @@
 """BYOK Settings modal: store the NVIDIA API key locally, never in the repo."""
 
+import queue
+import threading
 import tkinter as tk
 
 import customtkinter as ctk
+import requests
 
-from jobscout import paths
+from jobscout import ai_filter, paths
 from jobscout.ui import theme
+
+SOURCE_CHOICES = (
+    ("remotive", "Remotive"),
+    ("jobicy", "Jobicy"),
+    ("himalayas", "Himalayas"),
+    ("remoteok", "RemoteOK"),
+)
+BOARD_CHOICES = (
+    ("greenhouse", "Greenhouse"),
+    ("lever", "Lever"),
+    ("ashby", "Ashby"),
+)
+
+
+def _split_slugs(raw):
+    values = []
+    seen = set()
+    for part in str(raw or "").replace(";", ",").replace("\n", ",").split(","):
+        slug = part.strip()
+        key = slug.lower()
+        if slug and key not in seen:
+            values.append(slug)
+            seen.add(key)
+    return values
 
 
 def _config_location():
@@ -23,7 +50,12 @@ class SettingsModal:
         self.window = None
         self.key_var = None
         self.status_var = None
+        self.source_vars = {}
+        self.board_vars = {}
         self._shown = False
+        self._testing = False
+        self._test_queue = None
+        self._test_after = None
 
     def open(self):
         if self.window is not None:
@@ -40,7 +72,7 @@ class SettingsModal:
         window.title("Settings")
         window.configure(fg_color=theme.BG)
         window.transient(self.app.root)
-        window.resizable(False, False)
+        window.resizable(True, True)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.bind("<Escape>", lambda _event: self.close())
         self.window = window
@@ -82,6 +114,13 @@ class SettingsModal:
         )
         self.reveal_button.grid(row=0, column=1, padx=(8, 0))
 
+        self.test_button = ctk.CTkButton(
+            entry_row, text="Test Key", width=88, height=36, font=theme.FONT,
+            fg_color=theme.INPUT, hover_color=theme.BORDER,
+            text_color=theme.TEXT, command=self.test_key,
+        )
+        self.test_button.grid(row=0, column=2, padx=(8, 0))
+
         ctk.CTkLabel(
             body,
             text=(
@@ -115,8 +154,65 @@ class SettingsModal:
         )
         self.save_button.pack(side="right")
 
+        ctk.CTkFrame(body, height=1, fg_color=theme.BORDER).pack(
+            fill="x", padx=18, pady=(2, 10)
+        )
+
+        ctk.CTkLabel(
+            body, text="Job Sources", font=theme.HEADING_FONT,
+            text_color=theme.TEXT, anchor="w",
+        ).pack(fill="x", padx=18, pady=(0, 2))
+        ctk.CTkLabel(
+            body, text="Turn scanners on or off. Saved to config.json.",
+            font=theme.FONT, text_color=theme.MUTED, anchor="w",
+        ).pack(fill="x", padx=18, pady=(0, 6))
+
+        sources_frame = ctk.CTkFrame(body, fg_color="transparent")
+        sources_frame.pack(fill="x", padx=18)
+        self.source_vars = {}
+        for index, (source_key, source_label) in enumerate(SOURCE_CHOICES):
+            source_var = tk.BooleanVar(value=True)
+            ctk.CTkSwitch(
+                sources_frame, text=source_label, variable=source_var,
+                font=theme.FONT, text_color=theme.TEXT,
+                progress_color=theme.ACCENT,
+            ).grid(
+                row=index // 2, column=index % 2,
+                sticky="w", padx=(0, 30), pady=3,
+            )
+            self.source_vars[source_key] = source_var
+
+        ctk.CTkLabel(
+            body, text="Custom Board Slugs (optional, comma-separated)",
+            font=theme.FONT, text_color=theme.MUTED, anchor="w",
+        ).pack(fill="x", padx=18, pady=(8, 2))
+        self.board_vars = {}
+        for board_key, board_label in BOARD_CHOICES:
+            board_row = ctk.CTkFrame(body, fg_color="transparent")
+            board_row.pack(fill="x", padx=18, pady=2)
+            ctk.CTkLabel(
+                board_row, text=board_label, width=90, anchor="w",
+                font=theme.FONT, text_color=theme.TEXT,
+            ).pack(side="left")
+            board_var = tk.StringVar()
+            ctk.CTkEntry(
+                board_row, textvariable=board_var, height=32, font=theme.FONT,
+                fg_color=theme.INPUT, border_color=theme.BORDER,
+                text_color=theme.TEXT, placeholder_text="slug, slug",
+            ).pack(side="left", fill="x", expand=True)
+            self.board_vars[board_key] = board_var
+
+        self.save_sources_button = ctk.CTkButton(
+            body, text="Save Job Sources", width=150, height=34,
+            font=theme.FONT, fg_color=theme.ACCENT,
+            hover_color=theme.ACCENT_HOVER, text_color="#ffffff",
+            command=self.save_sources,
+        )
+        self.save_sources_button.pack(anchor="e", padx=18, pady=(8, 16))
+
         self._load_key()
-        theme.clamp_toplevel(window, 540, 420)
+        self._load_sources()
+        theme.clamp_toplevel(window, 620, 700)
         window.after(60, self._focus)
         return window
 
@@ -140,6 +236,160 @@ class SettingsModal:
             key = raw.strip() if isinstance(raw, str) else ""
         self.key_var.set(key)
         self._set_status("A key is saved." if key else "No key saved yet.", theme.MUTED)
+
+    def _config(self):
+        try:
+            config = paths.load_config()
+        except Exception:
+            config = {}
+        return config if isinstance(config, dict) else {}
+
+    def _load_sources(self):
+        config = self._config()
+        sources = config.get("job_sources")
+        if not isinstance(sources, dict):
+            sources = {}
+        for source_key, source_var in self.source_vars.items():
+            source_var.set(bool(sources.get(source_key, True)))
+
+        boards = config.get("custom_boards")
+        if not isinstance(boards, dict):
+            boards = {}
+        for board_key, board_var in self.board_vars.items():
+            value = boards.get(board_key)
+            if isinstance(value, (list, tuple)):
+                board_var.set(", ".join(str(item) for item in value if str(item).strip()))
+            else:
+                board_var.set(str(value or ""))
+
+    def save_sources(self):
+        config = self._config()
+        sources = {
+            key: True
+            for key in (
+                "remotive", "jobicy", "himalayas", "remoteok",
+                "greenhouse", "lever", "ashby",
+            )
+        }
+        existing = config.get("job_sources")
+        if isinstance(existing, dict):
+            for key, value in existing.items():
+                if key in sources:
+                    sources[key] = bool(value)
+        for source_key, source_var in self.source_vars.items():
+            sources[source_key] = bool(source_var.get())
+        config["job_sources"] = sources
+
+        boards = {}
+        existing_boards = config.get("custom_boards")
+        if isinstance(existing_boards, dict):
+            boards.update(existing_boards)
+        for board_key, board_var in self.board_vars.items():
+            boards[board_key] = _split_slugs(board_var.get())
+        config["custom_boards"] = boards
+
+        try:
+            paths.save_config(config)
+        except Exception as exc:
+            self._set_status(f"Could not save job sources: {exc}", theme.DANGER)
+            return
+        self._set_status("Job sources saved.", theme.SUCCESS)
+        try:
+            self.app._set_message("Job sources saved.", theme.SUCCESS)
+        except Exception:
+            pass
+
+    def test_key(self):
+        if self._testing:
+            return
+        key = str(self.key_var.get() or "").strip()
+        if not key:
+            key = str(self._config().get("nvidia_api_key") or "").strip()
+        if not key:
+            self._set_status("Enter or save an API key first.", theme.WARNING)
+            return
+        window = self.window
+        if window is None:
+            return
+        self._testing = True
+        try:
+            self.test_button.configure(state="disabled")
+        except tk.TclError:
+            self._testing = False
+            return
+        self._set_status("Testing key…", theme.MUTED)
+        result_queue = queue.Queue()
+        self._test_queue = result_queue
+
+        def worker():
+            try:
+                response = requests.post(
+                    ai_filter.URL,
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": ai_filter.MODEL,
+                        "messages": [{"role": "user", "content": "ping"}],
+                        "max_tokens": 1,
+                        "stream": False,
+                    },
+                    timeout=(10, 25),
+                )
+                result_queue.put(("status", int(response.status_code)))
+            except Exception as exc:
+                result_queue.put(("error", exc.__class__.__name__))
+
+        try:
+            threading.Thread(
+                target=worker, daemon=True, name="JobScoutKeyTest"
+            ).start()
+        except Exception as exc:
+            self._testing = False
+            self._test_queue = None
+            self.test_button.configure(state="normal")
+            self._set_status(f"Could not start key test: {exc}", theme.DANGER)
+            return
+        try:
+            self._test_after = window.after(100, self._poll_test)
+        except tk.TclError:
+            self._testing = False
+            self._test_queue = None
+
+    def _poll_test(self):
+        self._test_after = None
+        result_queue = self._test_queue
+        if result_queue is None:
+            return
+        try:
+            kind, value = result_queue.get_nowait()
+        except queue.Empty:
+            window = self.window
+            try:
+                if window is not None and window.winfo_exists():
+                    self._test_after = window.after(100, self._poll_test)
+            except tk.TclError:
+                pass
+            return
+
+        self._testing = False
+        self._test_queue = None
+        try:
+            if self.window is not None and self.window.winfo_exists():
+                self.test_button.configure(state="normal")
+        except tk.TclError:
+            pass
+
+        if kind == "status":
+            if value == 200:
+                self._set_status("Valid", theme.SUCCESS)
+            elif value in (401, 403):
+                self._set_status("Invalid key", theme.DANGER)
+            else:
+                self._set_status(f"Could not verify (HTTP {value})", theme.WARNING)
+        else:
+            self._set_status(f"Could not reach NVIDIA ({value})", theme.DANGER)
 
     def _toggle_reveal(self):
         self._shown = not self._shown
@@ -198,6 +448,15 @@ class SettingsModal:
     def close(self):
         window = self.window
         self.window = None
+        after_id = self._test_after
+        self._test_after = None
+        self._testing = False
+        self._test_queue = None
+        if after_id is not None:
+            try:
+                window.after_cancel(after_id)
+            except (tk.TclError, AttributeError):
+                pass
         try:
             if window is not None and window.winfo_exists():
                 window.destroy()

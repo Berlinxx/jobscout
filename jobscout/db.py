@@ -53,6 +53,11 @@ def _migrate_schema(conn):
             "ALTER TABLE profiles "
             "ADD COLUMN summary_for_ai_pack TEXT DEFAULT ''"
         )
+    if "experience_level" not in columns:
+        conn.execute(
+            "ALTER TABLE profiles "
+            "ADD COLUMN experience_level TEXT DEFAULT 'entry'"
+        )
 
     job_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
@@ -112,6 +117,7 @@ def init_db():
                 remote_only INTEGER NOT NULL DEFAULT 1,
                 shift_filter TEXT DEFAULT '',
                 summary_for_ai_pack TEXT DEFAULT '',
+                experience_level TEXT DEFAULT 'entry',
                 updated_at TEXT NOT NULL
             );
             """
@@ -165,6 +171,31 @@ def _clean_shift_filter(value):
     return shift
 
 
+EXPERIENCE_LEVELS = ("any", "entry", "mid", "senior")
+
+_EXPERIENCE_ALIASES = {
+    "": "entry",
+    "entry / junior": "entry",
+    "entry/junior": "entry",
+    "junior": "entry",
+    "entry level": "entry",
+    "mid level": "mid",
+    "mid-level": "mid",
+    "senior level": "senior",
+    "senior-level": "senior",
+}
+
+
+def _clean_experience_level(value):
+    level = str(value or "").strip().lower()
+    level = _EXPERIENCE_ALIASES.get(level, level)
+    if level not in EXPERIENCE_LEVELS:
+        raise ValueError(
+            "experience_level must be 'any', 'entry', 'mid', or 'senior'."
+        )
+    return level
+
+
 def create_profile(
     name,
     include_keywords,
@@ -172,12 +203,14 @@ def create_profile(
     remote_only,
     shift_filter,
     summary_for_ai_pack="",
+    experience_level="entry",
 ):
     cleaned_name = _clean_name(name)
     include = _clean_keywords(include_keywords, "include_keywords")
     exclude = _clean_keywords(exclude_keywords, "exclude_keywords")
     shift = _clean_shift_filter(shift_filter)
     summary = str(summary_for_ai_pack or "").strip()
+    level = _clean_experience_level(experience_level)
     conn = get_conn()
     try:
         existing = conn.execute(
@@ -189,8 +222,8 @@ def create_profile(
         conn.execute(
             """INSERT INTO profiles
                (name, include_keywords, exclude_keywords, remote_only,
-                shift_filter, summary_for_ai_pack, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                shift_filter, summary_for_ai_pack, experience_level, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 cleaned_name,
                 json.dumps(include),
@@ -198,6 +231,7 @@ def create_profile(
                 1 if remote_only else 0,
                 shift,
                 summary,
+                level,
                 _now(),
             ),
         )
@@ -266,6 +300,10 @@ def get_profile(name):
     profile["exclude_keywords"] = json.loads(profile["exclude_keywords"])
     if profile.get("summary_for_ai_pack") is None:
         profile["summary_for_ai_pack"] = ""
+    level = str(profile.get("experience_level") or "entry").strip().lower()
+    profile["experience_level"] = (
+        level if level in EXPERIENCE_LEVELS else "entry"
+    )
     return profile
 
 
@@ -276,6 +314,7 @@ def update_profile_filters(
     remote_only,
     shift_filter,
     summary_for_ai_pack=None,
+    experience_level=None,
     profile_name=None,
 ):
     sets = [
@@ -295,6 +334,9 @@ def update_profile_filters(
     if summary_for_ai_pack is not None:
         sets.append("summary_for_ai_pack = ?")
         params.append(str(summary_for_ai_pack).strip())
+    if experience_level is not None:
+        sets.append("experience_level = ?")
+        params.append(_clean_experience_level(experience_level))
     params.append(name)
     conn = get_conn()
     try:

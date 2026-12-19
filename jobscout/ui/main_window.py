@@ -13,6 +13,7 @@ import customtkinter as ctk
 
 from jobscout import db, matcher, paths
 from jobscout.scraper import scrape_all
+from jobscout.text_clean import clean_job_description
 from jobscout.ui import theme
 from jobscout.ui.ai_modal import AiFilterModalController
 from jobscout.ui.settings_modal import SettingsModal
@@ -22,6 +23,11 @@ from jobscout.ui.theme import (
 )
 
 SHIFT_CHOICES = ("Any", "day", "night", "flexible")
+LEVEL_CHOICES = ("Entry / Junior", "Mid", "Senior", "Any")
+MIN_SCORE_CHOICES = ("All", "40+", "60+", "75+")
+LEVEL_BY_LABEL = {
+    label: level for level, label in matcher.EXPERIENCE_LABELS.items()
+}
 
 
 def _normalize_shift_value(value):
@@ -53,8 +59,14 @@ class JobScoutApp:
         self._sort_directions = {"score": True}
         self._scan_queue = queue.Queue()
         self._scan_running = False
+        self._scan_cancel = threading.Event()
         self._polling = False
         self._profile_load_guard = False
+        self._view_experience_level = "entry"
+        self.inbox_tab_key = "new"
+        self._updating_tabs = False
+        self._inbox_labels = {}
+        self._inbox_key_labels = {}
         self._ai_controller = AiFilterModalController(self)
         self._settings_controller = SettingsModal(self)
 
@@ -63,6 +75,8 @@ class JobScoutApp:
         self._build_filters()
         self._build_workspace()
         self._build_footer()
+        self._attach_tooltips()
+        self._bind_shortcuts()
         self._load_profiles()
         self._load_jobs()
         self._update_sort_headings()
@@ -81,17 +95,10 @@ class JobScoutApp:
             row, text="JobScout", font=theme.TITLE_FONT, text_color=TEXT, anchor="w"
         ).pack(side="left", padx=(0, 12))
 
-        self.counter_var = tk.StringVar(value="0 jobs")
-        self.counter_label = ctk.CTkLabel(
-            row, textvariable=self.counter_var, font=theme.HEADING_FONT,
-            text_color=TEXT, fg_color=INPUT, corner_radius=10, padx=10, pady=4,
-        )
-        self.counter_label.pack(side="left", padx=(0, 12))
-
         self.profile_var = tk.StringVar(value="No profiles")
         self.profile_combo = ctk.CTkOptionMenu(
             row, values=["No profiles"], variable=self.profile_var,
-            width=210, height=36, dynamic_resizing=False, anchor="w",
+            width=200, height=34, dynamic_resizing=False, anchor="w",
             fg_color=INPUT, button_color=INPUT, button_hover_color=BORDER,
             text_color=TEXT, dropdown_fg_color=PANEL,
             dropdown_hover_color=BORDER, dropdown_text_color=TEXT,
@@ -99,28 +106,36 @@ class JobScoutApp:
         )
         self.profile_combo.pack(side="left", padx=(0, 6))
 
+        self.edit_profile_button = ctk.CTkButton(
+            row, text="Edit", width=64, height=34,
+            fg_color=INPUT, hover_color=BORDER, text_color=TEXT,
+            command=self._edit_selected_profile, font=FONT,
+        )
+        self.edit_profile_button.pack(side="left", padx=(0, 6))
+
+        self.ai_filter_button = ctk.CTkButton(
+            row, text="+ Profile", width=92, height=34,
+            fg_color=INPUT, hover_color=BORDER, text_color=TEXT,
+            command=self._open_ai_filter_modal, font=FONT,
+        )
+        self.ai_filter_button.pack(side="left", padx=(0, 6))
+
+        self.settings_button = ctk.CTkButton(
+            row, text="Settings", width=84, height=34,
+            fg_color=INPUT, hover_color=BORDER, text_color=TEXT,
+            command=self._open_settings, font=FONT,
+        )
+        self.settings_button.pack(side="left", padx=(0, 6))
+
         self.delete_profile_button = ctk.CTkButton(
-            row, text="Delete Profile", width=116, height=36,
+            row, text="Delete", width=72, height=34,
             fg_color="transparent", hover_color=INPUT, text_color=DANGER,
             border_width=0, font=FONT,
             command=self._delete_selected_profile,
         )
-        self.delete_profile_button.pack(side="left", padx=(0, 6))
+        self.delete_profile_button.pack(side="left", padx=(0, 8))
 
-        self.ai_filter_button = ctk.CTkButton(
-            row, text="+ Profile / Resume", width=168, height=36,
-            fg_color=INPUT, hover_color=BORDER, text_color=TEXT,
-            command=self._open_ai_filter_modal, font=FONT,
-        )
-        self.ai_filter_button.pack(side="left", padx=(0, 8))
-
-        self.settings_button = ctk.CTkButton(
-            row, text="Settings", width=96, height=36,
-            fg_color=INPUT, hover_color=BORDER, text_color=TEXT,
-            command=self._open_settings, font=FONT,
-        )
-        self.settings_button.pack(side="left", padx=(0, 8))
-
+        self.counter_var = tk.StringVar(value="0 jobs")
         self.status_var = tk.StringVar(value="Ready")
         self.status_label = ctk.CTkLabel(
             row, textvariable=self.status_var, font=FONT,
@@ -129,14 +144,20 @@ class JobScoutApp:
         self.status_label.pack(side="left", padx=(4, 10))
 
         self.scan_button = ctk.CTkButton(
-            row, text="Scan Jobs", width=124, height=36,
+            row, text="Scan Jobs", width=116, height=34,
             fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#ffffff",
             font=theme.HEADING_FONT, command=self._on_scan,
         )
         self.scan_button.pack(side="right")
 
+        self.cancel_button = ctk.CTkButton(
+            row, text="Cancel", width=80, height=34,
+            fg_color=INPUT, hover_color=BORDER, text_color=WARNING,
+            font=FONT, command=self._cancel_scan,
+        )
+
         self.progress = ctk.CTkProgressBar(
-            row, height=8, mode="determinate", width=140,
+            row, height=8, mode="determinate", width=130,
             fg_color=INPUT, progress_color=ACCENT,
         )
         self.progress.set(0)
@@ -146,6 +167,13 @@ class JobScoutApp:
     def _open_ai_filter_modal(self):
         self._ai_controller.open()
 
+    def _edit_selected_profile(self):
+        name = str(self.profile_var.get() or "").strip()
+        if not name or name not in self.profile_rows:
+            self._set_message("Select a profile to edit.", WARNING)
+            return
+        self._ai_controller.open(name)
+
     def _open_settings(self):
         self._settings_controller.open()
 
@@ -153,55 +181,83 @@ class JobScoutApp:
     def _build_filters(self):
         frame = ctk.CTkFrame(self.root, fg_color=BG, corner_radius=0)
         frame.pack(fill="x", padx=12, pady=(0, 6))
-        frame.grid_columnconfigure(6, weight=1)
         self.filters_frame = frame
+
+        row = ctk.CTkFrame(frame, fg_color="transparent")
+        row.pack(fill="x")
+        row.grid_columnconfigure(11, weight=1)
 
         self.remote_var = tk.BooleanVar(value=True)
         self.remote_switch = ctk.CTkSwitch(
-            frame, text="Remote-only", variable=self.remote_var,
+            row, text="Remote-only", variable=self.remote_var,
             onvalue=True, offvalue=False, font=FONT, text_color=TEXT,
             progress_color=ACCENT, button_color=TEXT,
             command=self._refresh_tree,
         )
-        self.remote_switch.grid(row=0, column=0, sticky="w", padx=(2, 14), pady=4)
+        self.remote_switch.grid(row=0, column=0, sticky="w", padx=(2, 10), pady=4)
 
-        ctk.CTkLabel(
-            frame, text="Shift", font=FONT, text_color=MUTED
-        ).grid(row=0, column=1, sticky="w", padx=(0, 6))
-        self.shift_var = tk.StringVar(value="Any")
-        self.shift_menu = ctk.CTkOptionMenu(
-            frame, values=list(SHIFT_CHOICES), variable=self.shift_var,
-            width=116, height=36, fg_color=INPUT, button_color=INPUT,
-            button_hover_color=BORDER, text_color=TEXT,
-            dropdown_fg_color=PANEL, dropdown_hover_color=BORDER,
-            dropdown_text_color=TEXT, font=FONT,
-            command=lambda _value: self._on_local_filter_change(),
+        self.ph_only_var = tk.BooleanVar(value=True)
+        self.ph_only_switch = ctk.CTkSwitch(
+            row, text="PH / Worldwide only", variable=self.ph_only_var,
+            onvalue=True, offvalue=False, font=FONT, text_color=TEXT,
+            progress_color=ACCENT, button_color=TEXT,
+            command=self._refresh_tree,
         )
-        self.shift_menu.grid(row=0, column=2, sticky="w", padx=(0, 14))
+        self.ph_only_switch.grid(row=0, column=1, sticky="w", padx=(0, 12), pady=4)
+
+        def add_label(text, column):
+            ctk.CTkLabel(
+                row, text=text, font=FONT, text_color=MUTED
+            ).grid(row=0, column=column, sticky="w", padx=(0, 5))
+
+        def add_menu(values, variable, column, width=106, command=None):
+            widget = ctk.CTkOptionMenu(
+                row, values=list(values), variable=variable,
+                width=width, height=32, fg_color=INPUT, button_color=INPUT,
+                button_hover_color=BORDER, text_color=TEXT,
+                dropdown_fg_color=PANEL, dropdown_hover_color=BORDER,
+                dropdown_text_color=TEXT, font=FONT, command=command,
+            )
+            widget.grid(row=0, column=column, sticky="w", padx=(0, 10))
+            return widget
+
+        add_label("Level", 2)
+        self.level_var = tk.StringVar(value="Entry / Junior")
+        self.level_menu = add_menu(
+            LEVEL_CHOICES, self.level_var, 3, width=126,
+            command=self._on_level_change,
+        )
+
+        add_label("Shift", 4)
+        self.shift_var = tk.StringVar(value="Any")
+        self.shift_menu = add_menu(SHIFT_CHOICES, self.shift_var, 5, width=92)
         self.shift_var.trace_add("write", self._on_local_filter_change)
 
-        ctk.CTkLabel(
-            frame, text="Exclude keywords", font=FONT, text_color=MUTED
-        ).grid(row=0, column=3, sticky="w", padx=(0, 6))
+        add_label("Min Score", 6)
+        self.min_score_var = tk.StringVar(value="All")
+        self.min_score_menu = add_menu(
+            MIN_SCORE_CHOICES, self.min_score_var, 7, width=78,
+            command=lambda _value: self._refresh_tree(),
+        )
+
+        add_label("Exclude", 8)
         self.exclude_var = tk.StringVar()
         self.exclude_entry = ctk.CTkEntry(
-            frame, textvariable=self.exclude_var, height=36, width=230,
+            row, textvariable=self.exclude_var, height=32, width=140,
             fg_color=INPUT, border_color=BORDER, text_color=TEXT,
             placeholder_text="comma-separated", font=FONT,
         )
-        self.exclude_entry.grid(row=0, column=4, sticky="w", padx=(0, 14))
+        self.exclude_entry.grid(row=0, column=9, sticky="w", padx=(0, 10))
         self.exclude_var.trace_add("write", self._on_local_filter_change)
 
-        ctk.CTkLabel(
-            frame, text="Search", font=FONT, text_color=MUTED
-        ).grid(row=0, column=5, sticky="w", padx=(0, 6))
+        add_label("Search", 10)
         self.search_var = tk.StringVar()
         self.search_entry = ctk.CTkEntry(
-            frame, textvariable=self.search_var, height=36,
+            row, textvariable=self.search_var, height=32,
             fg_color=INPUT, border_color=BORDER, text_color=TEXT,
             placeholder_text="title, company, keyword…", font=FONT,
         )
-        self.search_entry.grid(row=0, column=6, sticky="ew")
+        self.search_entry.grid(row=0, column=11, sticky="ew")
         self.search_var.trace_add("write", self._on_local_filter_change)
 
     # --------------------------------------------------------------- workspace
@@ -218,9 +274,25 @@ class JobScoutApp:
         left = ctk.CTkFrame(self.split, fg_color=PANEL, corner_radius=theme.CARD_RADIUS)
         right = ctk.CTkFrame(self.split, fg_color=PANEL, corner_radius=theme.CARD_RADIUS)
         left.grid_columnconfigure(0, weight=1)
-        left.grid_rowconfigure(0, weight=1)
+        left.grid_rowconfigure(1, weight=1)
         right.grid_columnconfigure(0, weight=1)
-        right.grid_rowconfigure(3, weight=1)
+        right.grid_rowconfigure(7, weight=1)
+
+        self.inbox_tabs = ctk.CTkSegmentedButton(
+            left, values=["Inbox (0)", "Saved (0)", "Applied (0)", "Hidden (0)", "All (0)"],
+            command=self._on_inbox_tab, font=theme.HEADING_FONT, height=34,
+            fg_color=INPUT, selected_color=ACCENT, selected_hover_color=ACCENT_HOVER,
+            unselected_color=INPUT, unselected_hover_color=BORDER, text_color=TEXT,
+        )
+        self.inbox_tabs.grid(
+            row=0, column=0, columnspan=2, sticky="ew", padx=8, pady=(8, 0)
+        )
+
+        self.tab_empty_var = tk.StringVar(value="")
+        self.tab_empty_label = ctk.CTkLabel(
+            left, textvariable=self.tab_empty_var, font=FONT,
+            text_color=MUTED, justify="center", wraplength=340,
+        )
 
         columns = ("score", "title", "company", "source", "status")
         self.tree = ttk.Treeview(
@@ -236,12 +308,12 @@ class JobScoutApp:
         self.tree.column("company", width=170, minwidth=100, stretch=True, anchor="w")
         self.tree.column("source", width=100, minwidth=70, stretch=False, anchor="w")
         self.tree.column("status", width=84, minwidth=68, stretch=False, anchor="center")
-        self.tree.grid(row=0, column=0, sticky="nsew", padx=(8, 0), pady=8)
+        self.tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=8)
         self.tree_scroll = ctk.CTkScrollbar(
             left, orientation="vertical", command=self.tree.yview,
             width=12, fg_color=PANEL, button_color=INPUT, button_hover_color=BORDER,
         )
-        self.tree_scroll.grid(row=0, column=1, sticky="ns", padx=(2, 6), pady=8)
+        self.tree_scroll.grid(row=1, column=1, sticky="ns", padx=(2, 6), pady=8)
         self.tree.configure(yscrollcommand=self.tree_scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
@@ -258,28 +330,79 @@ class JobScoutApp:
             right, textvariable=self.preview_company_var, font=FONT,
             text_color=MUTED, anchor="w", justify="left", wraplength=420,
         )
-        self.preview_company_label.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
+        self.preview_company_label.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 4))
+
+        self.preview_meta_var = tk.StringVar(value="Location · Shift · Source")
+        self.preview_meta_label = ctk.CTkLabel(
+            right, textvariable=self.preview_meta_var, font=FONT,
+            text_color=MUTED, anchor="w", justify="left", wraplength=420,
+        )
+        self.preview_meta_label.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 6))
 
         badge_row = ctk.CTkFrame(right, fg_color="transparent")
-        badge_row.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 8))
+        badge_row.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 6))
         self.preview_score_label = ctk.CTkLabel(
             badge_row, text="Score —", font=theme.HEADING_FONT,
-            text_color=TEXT, fg_color="#203c61", corner_radius=8, padx=10, pady=3,
+            text_color=TEXT, fg_color=theme.SELECTION, corner_radius=8, padx=10, pady=3,
         )
         self.preview_score_label.pack(side="left", padx=(0, 8))
         self.preview_source_label = ctk.CTkLabel(
             badge_row, text="Source —", font=FONT,
-            text_color=MUTED, anchor="w",
+            text_color=MUTED, fg_color=INPUT, corner_radius=8, padx=10, pady=3,
         )
-        self.preview_source_label.pack(side="left")
+        self.preview_source_label.pack(side="left", padx=(0, 8))
+        self.preview_status_label = ctk.CTkLabel(
+            badge_row, text="Inbox", font=theme.HEADING_FONT,
+            text_color=TEXT, fg_color=INPUT, corner_radius=8, padx=10, pady=3,
+        )
+        self.preview_status_label.pack(side="left")
+
+        self.preview_keywords_var = tk.StringVar(value="")
+        self.preview_keywords_label = ctk.CTkLabel(
+            right, textvariable=self.preview_keywords_var, font=FONT,
+            text_color=SUCCESS, anchor="w", justify="left", wraplength=420,
+        )
+        self.preview_keywords_label.grid(
+            row=4, column=0, sticky="ew", padx=16, pady=(0, 2)
+        )
+
+        self.preview_warnings_var = tk.StringVar(value="")
+        self.preview_warnings_label = ctk.CTkLabel(
+            right, textvariable=self.preview_warnings_var, font=FONT,
+            text_color=WARNING, anchor="w", justify="left", wraplength=420,
+        )
+        self.preview_warnings_label.grid(
+            row=5, column=0, sticky="ew", padx=16, pady=(0, 6)
+        )
+
+        card_actions = ctk.CTkFrame(right, fg_color="transparent")
+        card_actions.grid(row=6, column=0, sticky="ew", padx=16, pady=(0, 8))
+        self.open_apply_button = ctk.CTkButton(
+            card_actions, text="Open & Apply", width=132, height=34,
+            fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#ffffff",
+            font=theme.HEADING_FONT, command=self._open_link,
+        )
+        self.open_apply_button.pack(side="left", padx=(0, 8))
+        self.copy_job_button = ctk.CTkButton(
+            card_actions, text="Copy This Job", width=132, height=34,
+            fg_color=INPUT, hover_color=BORDER, text_color=TEXT,
+            font=FONT, command=self._copy_this_job,
+        )
+        self.copy_job_button.pack(side="left")
 
         self.description_text = ctk.CTkTextbox(
-            right, wrap="word", font=theme.MONO_FONT, fg_color=INPUT,
+            right, wrap="word", font=("Segoe UI", 13), fg_color=INPUT,
             text_color=TEXT, border_width=0, corner_radius=8,
             scrollbar_button_color=INPUT, scrollbar_button_hover_color=BORDER,
         )
-        self.description_text.grid(row=3, column=0, sticky="nsew", padx=14, pady=(0, 14))
+        self.description_text.grid(row=7, column=0, sticky="nsew", padx=14, pady=(0, 14))
         self.description_text.configure(state="disabled")
+        try:
+            self.description_text._textbox.configure(
+                spacing1=2, spacing2=4, spacing3=8, padx=10, pady=8,
+            )
+        except (tk.TclError, AttributeError):
+            pass
 
         self.split.add(left, minsize=420, stretch="always")
         self.split.add(right, minsize=300, stretch="always")
@@ -351,26 +474,53 @@ class JobScoutApp:
             )
             return button
 
-        self.copy_button = make_button(buttons, "Copy for AI", self._copy_for_ai, width=116)
-        self.copy_button.pack(side="left", padx=(0, 8))
-        self.open_button = make_button(buttons, "Open Link", self._open_link, width=106)
-        self.open_button.pack(side="left", padx=(0, 10))
+        self.copy_button = make_button(
+            buttons, "Copy Top Jobs for AI", self._copy_top_jobs_for_ai, width=172,
+        )
+        self.copy_button.pack(side="left", padx=(0, 10))
 
         ctk.CTkLabel(buttons, text="│", text_color=BORDER).pack(side="left", padx=(0, 10))
 
         self.status_buttons = {}
-        for label, status, color in (
-            ("New", "new", TEXT),
-            ("Saved", "saved", ACCENT),
-            ("Applied", "applied", SUCCESS),
-            ("Hide", "hidden", MUTED),
+        for label, status, color, width in (
+            ("Reset to Inbox", "new", TEXT, 118),
+            ("Save", "saved", ACCENT, 76),
+            ("Apply", "applied", SUCCESS, 76),
+            ("Hide", "hidden", MUTED, 76),
         ):
             button = make_button(
                 buttons, label, lambda value=status: self._set_status(value),
-                width=72, color=color,
+                width=width, color=color,
             )
             button.pack(side="left", padx=(0, 6))
             self.status_buttons[status] = button
+
+    def _attach_tooltips(self):
+        # Top bar
+        theme.attach_tooltip(self.edit_profile_button, "Edit the selected profile's keywords and filters.")
+        theme.attach_tooltip(self.ai_filter_button, "Create a new profile from a resume, AI, or manual settings.")
+        theme.attach_tooltip(self.settings_button, "Open JobScout settings (optional API key).")
+        theme.attach_tooltip(self.scan_button, "Fetch fresh listings and score them against this profile.")
+        theme.attach_tooltip(self.delete_profile_button, "Delete the selected profile and its saved jobs.")
+        # Filter bar
+        theme.attach_tooltip(self.remote_switch, "Show only jobs that mention remote work.")
+        theme.attach_tooltip(
+            self.ph_only_switch,
+            "Hide jobs explicitly restricted to US, Canada, UK, EU, LatAm, or other regions outside PH/Worldwide.",
+        )
+        theme.attach_tooltip(self.level_menu, "Filter out roles above your target experience level.")
+        theme.attach_tooltip(self.shift_menu, "Filter by day, night, or flexible shift preference.")
+        theme.attach_tooltip(self.min_score_menu, "Hide jobs below the selected match score.")
+        theme.attach_tooltip(self.exclude_entry, "Comma-separated keywords to exclude from results.")
+        theme.attach_tooltip(self.search_entry, "Search title, company, source, or description (Ctrl+F).")
+        # Preview & Footer
+        theme.attach_tooltip(self.open_apply_button, "Open this job listing in your browser (O).")
+        theme.attach_tooltip(self.copy_job_button, "Copy a prompt pack for this job to paste into any AI (C).")
+        theme.attach_tooltip(self.copy_button, "Copy the top visible jobs as one prompt pack for any AI.")
+        theme.attach_tooltip(self.status_buttons["saved"], "Move this job to Saved (S).")
+        theme.attach_tooltip(self.status_buttons["applied"], "Mark this job as Applied (A).")
+        theme.attach_tooltip(self.status_buttons["hidden"], "Move this job to Hidden (H).")
+        theme.attach_tooltip(self.status_buttons["new"], "Move this job back to Inbox.")
 
     # ----------------------------------------------------------------- profiles
     def _query_profile_names(self):
@@ -408,6 +558,9 @@ class JobScoutApp:
 
     def _update_delete_button(self):
         try:
+            self.edit_profile_button.configure(
+                state="normal" if self.profile_rows else "disabled"
+            )
             if self.profile_rows:
                 self.delete_profile_button.pack(side="left", padx=(0, 6))
             else:
@@ -425,6 +578,13 @@ class JobScoutApp:
             self._profile_load_guard = True
             self.remote_var.set(bool(self.profile.get("remote_only", True)))
             self.shift_var.set(_normalize_shift_value(self.profile.get("shift_filter", "")))
+            level = str(self.profile.get("experience_level") or "entry").lower()
+            if level not in matcher.EXPERIENCE_LEVELS:
+                level = "entry"
+            self._view_experience_level = level
+            self.level_var.set(
+                matcher.EXPERIENCE_LABELS.get(level, "Entry / Junior")
+            )
             self.exclude_var.set("")
             self._profile_load_guard = False
             self._refresh_tree()
@@ -542,6 +702,24 @@ class JobScoutApp:
         shift_choice = str(self.shift_var.get() or "Any").strip().lower()
         shift = "" if shift_choice in ("any", "") else shift_choice
         remote_only = bool(self.remote_var.get())
+        ph_only = bool(self.ph_only_var.get()) if hasattr(self, "ph_only_var") else True
+        status_filter = str(getattr(self, "inbox_tab_key", "new") or "new")
+        level = str(getattr(self, "_view_experience_level", "entry") or "entry")
+        if level == "entry":
+            level_terms = matcher.ENTRY_SENIORITY_TITLE_TERMS
+        elif level == "mid":
+            level_terms = matcher.SENIORITY_TITLE_TERMS
+        else:
+            level_terms = ()
+        min_score_text = (
+            str(self.min_score_var.get()) if hasattr(self, "min_score_var") else "All"
+        )
+        try:
+            min_score = (
+                int(min_score_text.rstrip("+")) if min_score_text.endswith("+") else 0
+            )
+        except (TypeError, ValueError):
+            min_score = 0
         visible = []
         for job in self.jobs:
             title = str(job.get("title", "") or "")
@@ -551,11 +729,25 @@ class JobScoutApp:
             location = str(job.get("location", "") or "")
             description = str(job.get("description", "") or "")
             shift_hint = str(job.get("shift_hint", "") or "")
+            if status_filter != "all" and status != status_filter:
+                continue
+            if level_terms and matcher.title_has_seniority(title, level_terms):
+                continue
+            try:
+                job_score = int(job.get("match_score", 0) or 0)
+            except (TypeError, ValueError):
+                job_score = 0
+            if job_score < min_score:
+                continue
             search_blob = " ".join((title, company, source, location, description, status)).lower()
             if search and search not in search_blob:
                 continue
             if remote_only and "remote" not in " ".join((title, location, description)).lower():
                 continue
+            if ph_only:
+                eligible, _reason = matcher.is_ph_eligible(location, description)
+                if not eligible:
+                    continue
             if exclusions and any(
                 keyword in " ".join((title, company, location, description)).lower()
                 for keyword in exclusions
@@ -608,7 +800,111 @@ class JobScoutApp:
             self.counter_var.set(f"{self._job_total} jobs")
         except tk.TclError:
             pass
+        self._update_inbox_tabs()
+        self._update_tab_empty_message(visible, status_filter)
         self._update_empty_state()
+
+    def _update_tab_empty_message(self, visible, status_filter):
+        label = getattr(self, "tab_empty_label", None)
+        if label is None:
+            return
+        if visible or not self.profile_rows or len(self.jobs) == 0:
+            try:
+                label.place_forget()
+            except tk.TclError:
+                pass
+            return
+        messages = {
+            "new": "No new jobs in Inbox matching these filters.",
+            "saved": "No saved jobs yet. Select a job in Inbox and click Save.",
+            "applied": "No applied jobs yet. Select a job and click Apply.",
+            "hidden": "No hidden jobs yet. Select a job and click Hide.",
+            "all": "No jobs match the current filters.",
+        }
+        try:
+            self.tab_empty_var.set(messages.get(status_filter, "No jobs match these filters."))
+            label.place(in_=self.tree, relx=0.5, rely=0.45, anchor="center")
+            label.lift()
+        except tk.TclError:
+            pass
+
+    def _status_counts(self):
+        counts = {
+            "new": 0, "saved": 0, "applied": 0, "hidden": 0,
+            "all": len(self.jobs),
+        }
+        for job in self.jobs:
+            status = str(job.get("status", "new") or "new")
+            if status in counts:
+                counts[status] += 1
+        return counts
+
+    def _update_inbox_tabs(self):
+        tabs = getattr(self, "inbox_tabs", None)
+        if tabs is None:
+            return
+        counts = self._status_counts()
+        labels = []
+        label_to_key = {}
+        key_to_label = {}
+        for key, prefix in (
+            ("new", "Inbox"),
+            ("saved", "Saved"),
+            ("applied", "Applied"),
+            ("hidden", "Hidden"),
+            ("all", "All"),
+        ):
+            text = f"{prefix} ({counts.get(key, 0)})"
+            labels.append(text)
+            label_to_key[text] = key
+            key_to_label[key] = text
+        self._inbox_labels = label_to_key
+        self._inbox_key_labels = key_to_label
+        current = key_to_label.get(self.inbox_tab_key, labels[0])
+        self._updating_tabs = True
+        try:
+            tabs.configure(values=labels)
+            tabs.set(current)
+        except tk.TclError:
+            pass
+        finally:
+            self._updating_tabs = False
+
+    def _on_inbox_tab(self, value):
+        if self._updating_tabs:
+            return
+        self.inbox_tab_key = self._inbox_labels.get(str(value), "new")
+        self._refresh_tree()
+        self._select_first_visible()
+
+    def _select_first_visible(self):
+        children = self.tree.get_children("")
+        if not children:
+            self._clear_preview()
+            return
+        self.tree.selection_set(children[0])
+        self.tree.focus(children[0])
+        self._on_select()
+
+    def _select_index(self, index):
+        children = self.tree.get_children("")
+        if not children:
+            self._clear_preview()
+            return
+        target = children[max(0, min(int(index), len(children) - 1))]
+        self.tree.selection_set(target)
+        self.tree.focus(target)
+        self._on_select()
+
+    def _on_level_change(self, value=None):
+        if self._profile_load_guard:
+            return
+        label = str(value or self.level_var.get() or "Entry / Junior")
+        level = LEVEL_BY_LABEL.get(label, "entry")
+        self._view_experience_level = level
+        if self.profile:
+            self.profile["experience_level"] = level
+        self._load_jobs()
 
     def _sort_value(self, job, column):
         if column == "score":
@@ -651,28 +947,83 @@ class JobScoutApp:
         title = str(job.get("title", "") or "Untitled job")
         company = str(job.get("company", "") or "Unknown company")
         source = str(job.get("source", "") or "—")
+        location = str(job.get("location", "") or "").strip() or "Location not listed"
+        shift = str(job.get("shift_hint", "") or "").strip() or "Shift not specified"
         try:
             score = int(job.get("match_score", 0) or 0)
         except (TypeError, ValueError):
             score = 0
+        try:
+            explanation = matcher.explain_job_score(job, self.profile or {})
+        except Exception:
+            explanation = {}
+
         self.preview_title_var.set(title)
         self.preview_company_var.set(company)
+        self.preview_meta_var.set(f"{location}  ·  {shift}")
         self.preview_score_label.configure(text=f"Score {score}")
         self.preview_source_label.configure(text=f"Source: {source}")
+        raw_status = str(job.get("status", "new") or "new").strip().lower()
+        status_meta = {
+            "new": ("Inbox", INPUT, TEXT),
+            "saved": ("Saved", theme.SELECTION, ACCENT),
+            "applied": ("Applied", "#143524", SUCCESS),
+            "hidden": ("Hidden", INPUT, MUTED),
+        }
+        badge_text, badge_bg, badge_fg = status_meta.get(raw_status, ("Inbox", INPUT, TEXT))
+        self.preview_status_label.configure(
+            text=badge_text, fg_color=badge_bg, text_color=badge_fg
+        )
+        self._highlight_status_button(raw_status)
+
+        matched = [
+            str(keyword) for keyword in explanation.get("matched_keywords", [])
+            if str(keyword).strip()
+        ]
+        if matched:
+            self.preview_keywords_var.set("Matches: " + ", ".join(matched))
+            self.preview_keywords_label.configure(text_color=SUCCESS)
+        else:
+            self.preview_keywords_var.set("No keyword matches")
+            self.preview_keywords_label.configure(text_color=MUTED)
+
+        warnings = [
+            str(warning) for warning in explanation.get("warnings", [])
+            if str(warning).strip()
+        ]
+        self.preview_warnings_var.set(
+            "⚠ " + "  ·  ".join(warnings) if warnings else ""
+        )
+
         self._set_description(str(job.get("description", "") or "No description available."))
         self._set_message(f"{title} — {company}", MUTED)
 
     def _clear_preview(self):
         self.preview_title_var.set("Select a job")
         self.preview_company_var.set("Pick a job on the left to preview details.")
+        self.preview_meta_var.set("Location · Shift · Source")
         self.preview_score_label.configure(text="Score —")
         self.preview_source_label.configure(text="Source —")
+        self.preview_status_label.configure(text="Inbox", fg_color=INPUT, text_color=MUTED)
+        self._highlight_status_button(None)
+        self.preview_keywords_var.set("")
+        self.preview_warnings_var.set("")
         self._set_description("")
+
+    def _highlight_status_button(self, active_status):
+        for status, button in getattr(self, "status_buttons", {}).items():
+            try:
+                if active_status and status == active_status:
+                    button.configure(fg_color=theme.SELECTION, border_width=1, border_color=BORDER)
+                else:
+                    button.configure(fg_color=INPUT, border_width=0)
+            except tk.TclError:
+                pass
 
     def _set_description(self, value):
         self.description_text.configure(state="normal")
         self.description_text.delete("1.0", "end")
-        self.description_text.insert("1.0", str(value or ""))
+        self.description_text.insert("1.0", clean_job_description(value))
         self.description_text.configure(state="disabled")
 
     # --------------------------------------------------------------------- scan
@@ -695,9 +1046,12 @@ class JobScoutApp:
             if item.strip()
         ]
         profile["exclude_keywords"] = list(profile.get("exclude_keywords", []) or []) + extra_excludes
+        self._scan_cancel = threading.Event()
         self._scan_running = True
         self.scan_button.configure(state="disabled")
         try:
+            self.cancel_button.configure(state="normal")
+            self.cancel_button.pack(side="right", padx=(0, 8))
             self.progress.set(0)
             self.progress.pack(side="right")
         except tk.TclError:
@@ -707,14 +1061,26 @@ class JobScoutApp:
         scan_queue = queue.Queue()
         self._scan_queue = scan_queue
         thread = threading.Thread(
-            target=self._scan_worker, args=(profile, profile_id, scan_queue),
+            target=self._scan_worker,
+            args=(profile, profile_id, scan_queue, self._scan_cancel),
             daemon=True, name="JobScoutScan",
         )
         thread.start()
         self._poll_queue()
 
-    def _scan_worker(self, profile, profile_id, scan_queue):
-        summary = {"found": 0, "inserted": 0, "errors": []}
+    def _cancel_scan(self):
+        if not self._scan_running:
+            return
+        self._scan_cancel.set()
+        self.status_var.set("Cancelling…")
+        self._set_message("Cancelling scan after the current fetch…", WARNING)
+        try:
+            self.cancel_button.configure(state="disabled")
+        except tk.TclError:
+            pass
+
+    def _scan_worker(self, profile, profile_id, scan_queue, cancel_event):
+        summary = {"found": 0, "inserted": 0, "errors": [], "cancelled": False}
 
         def log(message):
             scan_queue.put(("log", str(message or "")))
@@ -725,7 +1091,15 @@ class JobScoutApp:
             total = len(jobs)
             summary["found"] = total
             scan_queue.put(("progress", 0, max(1, total)))
+            if cancel_event.is_set():
+                summary["cancelled"] = True
+                log("Scan cancelled.")
+                return
             for index, job_value in enumerate(jobs, 1):
+                if cancel_event.is_set():
+                    summary["cancelled"] = True
+                    log("Scan cancelled.")
+                    break
                 try:
                     job = dict(job_value or {})
                     score = int(matcher.score_job(job, profile))
@@ -774,6 +1148,8 @@ class JobScoutApp:
                     self._scan_running = False
                     self.scan_button.configure(state="normal")
                     try:
+                        self.cancel_button.pack_forget()
+                        self.cancel_button.configure(state="normal")
                         self.progress.pack_forget()
                     except tk.TclError:
                         pass
@@ -783,16 +1159,22 @@ class JobScoutApp:
                         self._error("Some scan items could not be saved", "\n".join(errors))
                     found = int(summary.get("found", 0) or 0)
                     inserted = int(summary.get("inserted", 0) or 0)
-                    self._set_message(
-                        f"Scan complete: {inserted} new, {found} found.",
-                        SUCCESS if not errors else WARNING,
-                    )
+                    if summary.get("cancelled"):
+                        self._set_message(
+                            f"Scan cancelled: {inserted} new, {found} found.", WARNING
+                        )
+                    else:
+                        self._set_message(
+                            f"Scan complete: {inserted} new, {found} found.",
+                            SUCCESS if not errors else WARNING,
+                        )
                     self.status_var.set("Ready")
         except Exception:
             completed = True
             self._scan_running = False
             self.scan_button.configure(state="normal")
             try:
+                self.cancel_button.pack_forget()
                 self.progress.pack_forget()
             except tk.TclError:
                 pass
@@ -803,21 +1185,40 @@ class JobScoutApp:
             self.root.after(100, self._poll_queue)
 
     # ------------------------------------------------------------------ actions
-    def _copy_for_ai(self):
+    def _copy_to_clipboard(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(str(text or ""))
+        self.root.update()
+
+    def _copy_this_job(self):
         job = self._selected_job()
         if not job:
             self._set_message("Select a job first.", WARNING)
             return
         try:
-            profile = self.profile or {}
-            pack = matcher.format_ai_prompt_pack(job, profile)
-            self.root.clipboard_clear()
-            self.root.clipboard_append(str(pack or ""))
-            self.root.update()
-            self._set_message("Copied!", SUCCESS)
-            self.root.after(1500, self._reset_copy_message)
+            pack = matcher.format_ai_prompt_pack(job, self.profile or {})
+            self._copy_to_clipboard(pack)
+            self._set_message("Copied this job for AI.", SUCCESS)
+            self.root.after(1800, self._reset_copy_message)
         except Exception:
             self._error("Could not copy the AI prompt pack")
+
+    def _copy_top_jobs_for_ai(self):
+        jobs = list(self.filtered_jobs)
+        if not jobs:
+            self._set_message("No visible jobs to copy.", WARNING)
+            return
+        try:
+            pack = matcher.format_top_jobs_ai_pack(
+                jobs, self.profile or {}, limit=12
+            )
+            self._copy_to_clipboard(pack)
+            self._set_message(
+                f"Copied top {min(12, len(jobs))} jobs for AI.", SUCCESS
+            )
+            self.root.after(1800, self._reset_copy_message)
+        except Exception:
+            self._error("Could not copy the batch AI prompt")
 
     def _reset_copy_message(self):
         try:
@@ -825,7 +1226,13 @@ class JobScoutApp:
                 return
         except tk.TclError:
             return
-        self._set_message("Select a job to preview details.", MUTED)
+        job = self._selected_job()
+        if job:
+            title = str(job.get("title", "") or "Untitled job")
+            company = str(job.get("company", "") or "Unknown company")
+            self._set_message(f"{title} — {company}", MUTED)
+        else:
+            self._set_message("Select a job to preview details.", MUTED)
 
     def _open_link(self):
         job = self._selected_job()
@@ -850,6 +1257,10 @@ class JobScoutApp:
         if not job:
             self._set_message("Select a job first.", WARNING)
             return
+        selection = self.tree.selection()
+        selected_iid = selection[0] if selection else None
+        children = list(self.tree.get_children(""))
+        index = children.index(selected_iid) if selected_iid in children else 0
         try:
             profile_id = job.get("profile_id")
             if profile_id is None:
@@ -860,11 +1271,47 @@ class JobScoutApp:
             if updated:
                 job["status"] = str(status)
                 self._refresh_tree()
+                remaining = [
+                    iid for iid, item in self.iid_to_job.items() if item is job
+                ]
+                if remaining:
+                    self.tree.selection_set(remaining[0])
+                    self.tree.focus(remaining[0])
+                    self._on_select()
+                else:
+                    self._select_index(index)
                 self._set_message(f"Marked as {status}.", SUCCESS)
             else:
                 self._set_message("Job is no longer in the database.", WARNING)
         except Exception:
             self._error("Could not update job status")
+
+    def _bind_shortcuts(self):
+        self.root.bind("<KeyPress>", self._on_shortcut)
+
+    def _on_shortcut(self, event):
+        key = str(event.keysym or "").lower()
+        ctrl = bool(event.state & 0x4)
+        if ctrl and key == "f":
+            self.search_entry.focus_set()
+            return "break"
+        if ctrl:
+            return None
+        widget = self.root.focus_get()
+        if isinstance(widget, (tk.Entry, tk.Text, ttk.Entry, ttk.Combobox)):
+            return None
+        actions = {
+            "s": lambda: self._set_status("saved"),
+            "a": lambda: self._set_status("applied"),
+            "h": lambda: self._set_status("hidden"),
+            "o": self._open_link,
+            "c": self._copy_this_job,
+        }
+        action = actions.get(key)
+        if action is None:
+            return None
+        action()
+        return "break"
 
     def _selected_job(self):
         selection = self.tree.selection()
