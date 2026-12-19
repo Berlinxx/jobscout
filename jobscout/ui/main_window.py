@@ -14,7 +14,7 @@ import customtkinter as ctk
 
 from jobscout import db, matcher, paths
 from jobscout.scraper import scrape_all
-from jobscout.text_clean import clean_job_description
+from jobscout.text_clean import clean_job_description, extract_salary_text
 from jobscout.ui import theme
 from jobscout.ui.ai_modal import AiFilterModalController
 from jobscout.ui.settings_modal import SettingsModal
@@ -295,20 +295,22 @@ class JobScoutApp:
             text_color=MUTED, justify="center", wraplength=340,
         )
 
-        columns = ("score", "title", "company", "source", "status")
+        columns = ("score", "title", "company", "salary", "source", "status")
         self.tree = ttk.Treeview(
             left, columns=columns, show="headings", selectmode="browse",
         )
         self.tree.heading("score", text="Score", command=lambda: self._sort_by("score"))
         self.tree.heading("title", text="Title", command=lambda: self._sort_by("title"))
         self.tree.heading("company", text="Company", command=lambda: self._sort_by("company"))
+        self.tree.heading("salary", text="Salary", command=lambda: self._sort_by("salary"))
         self.tree.heading("source", text="Source", command=lambda: self._sort_by("source"))
         self.tree.heading("status", text="Status", command=lambda: self._sort_by("status"))
-        self.tree.column("score", width=60, minwidth=54, stretch=False, anchor="center")
-        self.tree.column("title", width=280, minwidth=150, stretch=True, anchor="w")
-        self.tree.column("company", width=170, minwidth=100, stretch=True, anchor="w")
-        self.tree.column("source", width=100, minwidth=70, stretch=False, anchor="w")
-        self.tree.column("status", width=84, minwidth=68, stretch=False, anchor="center")
+        self.tree.column("score", width=58, minwidth=50, stretch=False, anchor="center")
+        self.tree.column("title", width=250, minwidth=140, stretch=True, anchor="w")
+        self.tree.column("company", width=150, minwidth=95, stretch=True, anchor="w")
+        self.tree.column("salary", width=108, minwidth=80, stretch=False, anchor="center")
+        self.tree.column("source", width=90, minwidth=68, stretch=False, anchor="w")
+        self.tree.column("status", width=78, minwidth=64, stretch=False, anchor="center")
         self.tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=8)
         self.tree_scroll = ctk.CTkScrollbar(
             left, orientation="vertical", command=self.tree.yview,
@@ -356,7 +358,12 @@ class JobScoutApp:
             badge_row, text="Inbox", font=theme.HEADING_FONT,
             text_color=TEXT, fg_color=INPUT, corner_radius=8, padx=10, pady=3,
         )
-        self.preview_status_label.pack(side="left")
+        self.preview_status_label.pack(side="left", padx=(0, 8))
+        self.preview_salary_label = ctk.CTkLabel(
+            badge_row, text="Salary not listed", font=FONT,
+            text_color=MUTED, fg_color=INPUT, corner_radius=8, padx=10, pady=3,
+        )
+        self.preview_salary_label.pack(side="left")
 
         self.preview_keywords_var = tk.StringVar(value="")
         self.preview_keywords_label = ctk.CTkLabel(
@@ -808,11 +815,17 @@ class JobScoutApp:
                 score = int(job.get("match_score", 0) or 0)
             except (TypeError, ValueError):
                 score = 0
+            salary_display = (
+                str(job.get("salary", "") or "").strip()
+                or extract_salary_text(job.get("description", "") or "")
+                or "—"
+            )
             self.tree.insert(
                 "", "end", iid=iid,
                 values=(
                     score, str(job.get("title", "") or ""),
                     str(job.get("company", "") or ""),
+                    salary_display,
                     str(job.get("source", "") or ""),
                     str(job.get("status", "new") or "new"),
                 ),
@@ -1002,6 +1015,18 @@ class JobScoutApp:
         self.preview_status_label.configure(
             text=badge_text, fg_color=badge_bg, text_color=badge_fg
         )
+        salary_text = (
+            str(job.get("salary", "") or "").strip()
+            or extract_salary_text(job.get("description", "") or "")
+        )
+        if salary_text:
+            self.preview_salary_label.configure(
+                text=salary_text, fg_color="#143524", text_color=SUCCESS,
+            )
+        else:
+            self.preview_salary_label.configure(
+                text="Salary not listed", fg_color=INPUT, text_color=MUTED,
+            )
         self._highlight_status_button(raw_status)
 
         matched = [
@@ -1038,6 +1063,7 @@ class JobScoutApp:
         self.preview_score_label.configure(text="Score —")
         self.preview_source_label.configure(text="Source —")
         self.preview_status_label.configure(text="Inbox", fg_color=INPUT, text_color=MUTED)
+        self.preview_salary_label.configure(text="Salary not listed", fg_color=INPUT, text_color=MUTED)
         self._highlight_status_button(None)
         self.preview_keywords_var.set("")
         self.preview_warnings_var.set("")

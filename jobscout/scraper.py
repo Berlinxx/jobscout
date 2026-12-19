@@ -10,7 +10,11 @@ from datetime import datetime, timezone
 import requests
 
 from jobscout import paths
-from jobscout.text_clean import clean_job_description
+from jobscout.text_clean import (
+    clean_job_description,
+    extract_salary_text,
+    format_salary_range,
+)
 
 _REQUEST_HEADERS = {"User-Agent": "JobScout/1.0"}
 
@@ -111,11 +115,14 @@ def dedupe_key(source, company, title, url):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def normalize(source, company, title, location, url, description, shift_hint=None):
+def normalize(source, company, title, location, url, description, shift_hint=None, salary=""):
     title = re.sub(r"\s+", " ", str(title or "")).strip()
     company = re.sub(r"\s+", " ", str(company or "")).strip()
     location = re.sub(r"\s+", " ", str(location or "")).strip()
     description = _strip_html(description)
+    salary_clean = re.sub(r"\s+", " ", str(salary or "")).strip()
+    if not salary_clean:
+        salary_clean = extract_salary_text(description)
     return {
         "dedupe_key": dedupe_key(source, company, title, url),
         "title": title or "Untitled job",
@@ -127,6 +134,7 @@ def normalize(source, company, title, location, url, description, shift_hint=Non
         "source": source,
         "url": str(url or "").strip(),
         "description": description,
+        "salary": salary_clean,
         "match_score": 0,
         "status": "new",
         "found_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -201,6 +209,7 @@ def fetch_remotive(category: str = ""):
             "remotive", item.get("company_name"), item.get("title"),
             item.get("candidate_required_location"), item.get("url"),
             item.get("description"),
+            salary=item.get("salary") or "",
         )
         for item in jobs[:100]
     ]
@@ -223,6 +232,12 @@ def fetch_jobicy(tag: str = ""):
             "jobicy", item.get("companyName"), item.get("jobTitle"),
             item.get("jobGeo"), item.get("url") or item.get("jobUrl"),
             item.get("jobDescription") or item.get("jobExcerpt"),
+            salary=format_salary_range(
+                item.get("annualSalaryMin"),
+                item.get("annualSalaryMax"),
+                item.get("salaryCurrency") or "USD",
+                "YEAR",
+            ),
         )
         for item in jobs[:50]
     ]
@@ -252,6 +267,12 @@ def fetch_himalayas():
                 location,
                 item.get("applicationLink") or item.get("url") or item.get("guid"),
                 item.get("description") or item.get("excerpt"),
+                salary=format_salary_range(
+                    item.get("minSalary"),
+                    item.get("maxSalary"),
+                    item.get("currency") or "USD",
+                    "YEAR",
+                ),
             )
         )
     return results
@@ -280,6 +301,12 @@ def fetch_remoteok(tag: str = ""):
                 "remoteok", item.get("company"), item.get("position"),
                 item.get("location") or "Remote", item_url,
                 item.get("description"),
+                salary=format_salary_range(
+                    item.get("salary_min"),
+                    item.get("salary_max"),
+                    "USD",
+                    "YEAR",
+                ),
             )
         )
     return results
@@ -457,6 +484,12 @@ def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant
                 loc or "Remote",
                 best_url,
                 item.get("job_description") or "",
+                salary=format_salary_range(
+                    item.get("job_min_salary"),
+                    item.get("job_max_salary"),
+                    item.get("job_salary_currency") or "USD",
+                    item.get("job_salary_period") or "",
+                ),
             )
         )
     return results
@@ -492,6 +525,12 @@ def fetch_adzuna(app_id: str, app_key: str, query: str = "remote python automati
                 loc,
                 item.get("redirect_url") or "",
                 item.get("description") or "",
+                salary=format_salary_range(
+                    item.get("salary_min"),
+                    item.get("salary_max"),
+                    "USD",
+                    "YEAR",
+                ),
             )
         )
     return results
@@ -523,6 +562,7 @@ def fetch_jooble(api_key: str, keywords: str = "remote automation python"):
                 item.get("location") or "Remote",
                 item.get("link") or "",
                 item.get("snippet") or "",
+                salary=item.get("salary") or "",
             )
         )
     return results

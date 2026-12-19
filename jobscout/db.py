@@ -33,6 +33,7 @@ JOBS_TABLE_SQL = """
         match_score INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'new',
         found_at TEXT NOT NULL,
+        salary TEXT DEFAULT '',
         UNIQUE(profile_id, dedupe_key),
         FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
     );
@@ -40,7 +41,7 @@ JOBS_TABLE_SQL = """
 
 JOB_COLUMNS = (
     "dedupe_key", "title", "company", "location", "shift_hint", "source",
-    "url", "description", "match_score", "status", "found_at",
+    "url", "description", "match_score", "status", "found_at", "salary",
 )
 
 
@@ -67,6 +68,9 @@ def _migrate_schema(conn):
     job_columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
     }
+    if "salary" not in job_columns:
+        conn.execute("ALTER TABLE jobs ADD COLUMN salary TEXT DEFAULT ''")
+        job_columns.add("salary")
     compact_sql = re.sub(r"\s+", "", str(job_row["sql"] or "")).lower()
     has_composite_unique = "unique(profile_id,dedupe_key)" in compact_sql
     if "profile_id" in job_columns and has_composite_unique:
@@ -366,24 +370,42 @@ def insert_job(job: dict, profile_id=None) -> bool:
     company_norm = str(job.get("company", "") or "").strip().lower()
     title_norm = str(job.get("title", "") or "").strip().lower()
     new_url = str(job.get("url", "") or "").strip()
+    new_salary = str(job.get("salary", "") or "").strip()
     columns = ("profile_id",) + JOB_COLUMNS
-    values = [pid] + [job.get(column, "") for column in JOB_COLUMNS]
-    values[9] = job.get("match_score", 0)
-    values[10] = job.get("status", "new")
+    values = [pid]
+    for column in JOB_COLUMNS:
+        if column == "match_score":
+            values.append(job.get("match_score", 0))
+        elif column == "status":
+            values.append(job.get("status", "new"))
+        elif column == "salary":
+            values.append(new_salary)
+        else:
+            values.append(job.get(column, ""))
     conn = get_conn()
     try:
         if company_norm and title_norm:
             existing = conn.execute(
-                "SELECT id, url FROM jobs WHERE profile_id = ? "
+                "SELECT id, url, salary FROM jobs WHERE profile_id = ? "
                 "AND lower(trim(company)) = ? AND lower(trim(title)) = ? LIMIT 1",
                 (pid, company_norm, title_norm),
             ).fetchone()
             if existing is not None:
                 old_url = str(existing["url"] or "").lower()
+                old_salary = str(existing["salary"] or "").strip()
+                updates = []
+                params = []
                 if "google.com/search" in old_url and new_url and "google.com/search" not in new_url.lower():
+                    updates.append("url = ?")
+                    params.append(new_url)
+                if not old_salary and new_salary:
+                    updates.append("salary = ?")
+                    params.append(new_salary)
+                if updates:
+                    params.append(existing["id"])
                     conn.execute(
-                        "UPDATE jobs SET url = ? WHERE id = ?",
-                        (new_url, existing["id"]),
+                        f"UPDATE jobs SET {', '.join(updates)} WHERE id = ?",
+                        params,
                     )
                     conn.commit()
                 return False

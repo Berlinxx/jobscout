@@ -1,6 +1,6 @@
 import re
 
-from jobscout.text_clean import clean_job_description
+from jobscout.text_clean import clean_job_description, extract_salary_text
 
 SENIORITY_TITLE_TERMS = (
     "staff", "principal", "director", "vp", "vice president",
@@ -219,6 +219,7 @@ def format_ai_prompt_pack(job: dict, profile: dict) -> str:
             f"Job title: {job.get('title', '')}",
             f"Company: {job.get('company', '')}",
             f"Location: {job.get('location', '')}",
+            f"Salary: {str(job.get('salary', '') or '').strip() or extract_salary_text(job.get('description', '') or '') or 'Not listed'}",
             f"Source: {job.get('source', '')}",
             f"URL: {job.get('url', '')}",
             f"Description excerpt: {description}",
@@ -321,6 +322,7 @@ def format_top_jobs_ai_pack(jobs, profile, limit=12) -> str:
                 f"Company: {job.get('company', '') or 'Unknown'}",
                 f"Score: {score}/100",
                 f"Location: {job.get('location', '') or 'Not listed'}",
+                f"Salary: {str(job.get('salary', '') or '').strip() or extract_salary_text(job.get('description', '') or '') or 'Not listed'}",
                 f"Shift: {job.get('shift_hint', '') or 'Not specified'}",
                 f"Source: {job.get('source', '') or 'Unknown'}",
                 f"URL: {job.get('url', '') or 'Not listed'}",

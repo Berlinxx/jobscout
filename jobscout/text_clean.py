@@ -84,3 +84,112 @@ def clean_job_description(raw, max_chars=4000):
             clipped = clipped[:cut]
         text = clipped.rstrip()
     return text
+
+
+_CURRENCY_SYMBOLS = {
+    "USD": "$",
+    "PHP": "₱",
+    "EUR": "€",
+    "GBP": "£",
+    "AUD": "A$",
+    "CAD": "C$",
+    "SGD": "S$",
+    "NZD": "NZ$",
+}
+
+_PERIOD_SUFFIXES = {
+    "YEAR": "/yr",
+    "YEARLY": "/yr",
+    "ANNUAL": "/yr",
+    "ANNUALLY": "/yr",
+    "YR": "/yr",
+    "MONTH": "/mo",
+    "MONTHLY": "/mo",
+    "MO": "/mo",
+    "HOUR": "/hr",
+    "HOURLY": "/hr",
+    "HR": "/hr",
+    "WEEK": "/wk",
+    "WEEKLY": "/wk",
+    "DAY": "/day",
+    "DAILY": "/day",
+}
+
+_SALARY_TEXT_RE = re.compile(
+    r"(?P<curr>₱|PHP\s*|\$|USD\s*|€|EUR\s*|£|GBP\s*)"
+    r"(?P<min>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?P<min_k>[kK])?"
+    r"(?:\s*(?:-|–|—|to)\s*"
+    r"(?:₱|PHP\s*|\$|USD\s*|€|EUR\s*|£|GBP\s*)?"
+    r"(?P<max>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?P<max_k>[kK])?)?"
+    r"(?:\s*(?:/|per\s+)?(?P<period>yr|year|yearly|annual|annually|mo|month|monthly|hr|hour|hourly|wk|week|weekly))?",
+    re.IGNORECASE,
+)
+
+
+def _format_amount(value) -> str:
+    try:
+        num = float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return ""
+    if num <= 0:
+        return ""
+    if num >= 1000 and num % 1000 == 0:
+        return f"{int(num // 1000)}k"
+    if num >= 1000:
+        k = num / 1000.0
+        return f"{k:.1f}k".replace(".0k", "k")
+    if num.is_integer():
+        return str(int(num))
+    return f"{num:.2f}".rstrip("0").rstrip(".")
+
+
+def format_salary_range(min_val, max_val, currency="", period="") -> str:
+    """Format numeric min/max salary values cleanly (e.g., '$60k–$80k/yr', '$25–$35/hr')."""
+    sym = _CURRENCY_SYMBOLS.get(str(currency or "").strip().upper(), str(currency or "").strip())
+    if not sym and (min_val or max_val):
+        sym = "$"
+    suf = _PERIOD_SUFFIXES.get(str(period or "").strip().upper(), "")
+    lo = _format_amount(min_val) if min_val not in (None, "", 0, "0") else ""
+    hi = _format_amount(max_val) if max_val not in (None, "", 0, "0") else ""
+    if lo and hi and lo != hi:
+        return f"{sym}{lo}–{sym}{hi}{suf}"
+    if lo:
+        return f"{sym}{lo}{suf}"
+    if hi:
+        return f"{sym}{hi}{suf}"
+    return ""
+
+
+def extract_salary_text(text: str) -> str:
+    """Extract an explicit salary range/amount from unstructured text, or '' if unclear."""
+    if not text:
+        return ""
+    for match in _SALARY_TEXT_RE.finditer(str(text)):
+        curr_raw = match.group("curr").strip().upper()
+        if curr_raw in ("₱", "PHP"):
+            curr = "₱"
+        elif curr_raw in ("$", "USD"):
+            curr = "$"
+        elif curr_raw in ("€", "EUR"):
+            curr = "€"
+        elif curr_raw in ("£", "GBP"):
+            curr = "£"
+        else:
+            curr = curr_raw
+        min_raw = match.group("min").replace(",", "")
+        max_raw = (match.group("max") or "").replace(",", "")
+        try:
+            min_num = float(min_raw) * (1000 if match.group("min_k") else 1)
+            max_num = (
+                float(max_raw) * (1000 if match.group("max_k") else 1)
+                if max_raw else 0.0
+            )
+        except ValueError:
+            continue
+        period_raw = (match.group("period") or "").strip().upper()
+        period_suffix = _PERIOD_SUFFIXES.get(period_raw, "")
+        # Require either a period, a range, or a realistic salary magnitude to avoid noise.
+        if not period_suffix and not max_num and min_num < 1000:
+            continue
+        return format_salary_range(min_num, max_num, curr, period_raw)
+    return ""
