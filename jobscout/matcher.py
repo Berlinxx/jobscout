@@ -245,7 +245,7 @@ def _pack_excerpt(job, max_chars=300):
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def format_top_jobs_ai_pack(jobs, profile, limit=12) -> str:
+def format_top_jobs_ai_pack(jobs, profile, limit=12, preserve_order=False, sort_label="") -> str:
     """One paste-ready prompt with the top-scored jobs for batch AI review."""
     profile = profile or {}
     try:
@@ -263,9 +263,10 @@ def format_top_jobs_ai_pack(jobs, profile, limit=12) -> str:
             continue
         explanation = explain_job_score(job, profile)
         entries.append((explanation["score"], explanation, job))
-    entries.sort(
-        key=lambda entry: (-entry[0], str(entry[2].get("title", "")).lower())
-    )
+    if not preserve_order:
+        entries.sort(
+            key=lambda entry: (-entry[0], str(entry[2].get("title", "")).lower())
+        )
     clean_entries = [
         entry for entry in entries
         if entry[0] >= 10 and "Excluded keyword" not in entry[1].get("warnings", [])
@@ -307,9 +308,11 @@ def format_top_jobs_ai_pack(jobs, profile, limit=12) -> str:
             str(keyword) for keyword in profile.get("include_keywords", []) or []
         )
         lines.append(f"Target summary: {keywords or 'Not provided'}")
+    lines.append(f"Jobs included: {len(entries)}")
+    if sort_label:
+        lines.append(f"Sort order: {sort_label}")
     lines.extend(
         [
-            f"Jobs included: {len(entries)}",
             "",
             "Below are the top matching jobs, already scored by keyword, "
             "remote, shift, seniority, and location signals. Review them as a batch.",

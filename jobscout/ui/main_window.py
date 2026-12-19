@@ -969,13 +969,28 @@ class JobScoutApp:
                 return int(job.get("match_score", 0) or 0)
             except (TypeError, ValueError):
                 return 0
+        if column == "salary":
+            import re as _re
+            raw = str(job.get("salary", "") or "").strip()
+            if not raw:
+                raw = extract_salary_text(job.get("description", "") or "")
+            m = _re.search(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kK])?", raw)
+            if not m:
+                return float("-inf") if self.sort_reverse else float("inf")
+            val = float(m.group(1).replace(",", "")) * (1000.0 if m.group(2) else 1.0)
+            low = raw.lower()
+            if "/hr" in low:
+                val *= 160.0
+            elif "/yr" in low:
+                val /= 12.0
+            return val
         return str(job.get(column, "") or "").lower()
 
     def _sort_by(self, column):
         if column in self._sort_directions:
             self.sort_reverse = not self._sort_directions[column]
         else:
-            self.sort_reverse = column == "score"
+            self.sort_reverse = column in ("score", "salary")
         self._sort_directions[column] = self.sort_reverse
         self.sort_column = column
         self._update_sort_headings()
@@ -984,7 +999,7 @@ class JobScoutApp:
     def _update_sort_headings(self):
         labels = {
             "score": "Score", "title": "Title", "company": "Company",
-            "source": "Source", "status": "Status",
+            "salary": "Salary", "source": "Source", "status": "Status",
         }
         for column, label in labels.items():
             indicator = ""
@@ -1284,8 +1299,14 @@ class JobScoutApp:
             self._set_message("No visible jobs to copy.", WARNING)
             return
         try:
+            col_label = {
+                "score": "Score", "title": "Title", "company": "Company",
+                "salary": "Salary", "source": "Source", "status": "Status",
+            }.get(self.sort_column, str(self.sort_column or "Score").title())
+            sort_label = f"{col_label} ({'desc' if self.sort_reverse else 'asc'})"
             pack = matcher.format_top_jobs_ai_pack(
-                jobs, self.profile or {}, limit=12
+                jobs, self.profile or {}, limit=12,
+                preserve_order=True, sort_label=sort_label,
             )
             self._copy_to_clipboard(pack)
             self._set_message(
