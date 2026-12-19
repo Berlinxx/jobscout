@@ -22,7 +22,7 @@ SOURCE_CHOICES = (
     ("jooble", "Jooble (key)"),
 )
 OPTIONAL_KEY_FIELDS = (
-    ("jsearch_api_key", "JSearch (RapidAPI Key)", "Optional free-tier RapidAPI key for JSearch."),
+    ("jsearch_api_key", "JSearch (OpenWeb Ninja API Key)", "Free 200 req/month key from app.openwebninja.com. Stored locally in config.json only."),
     ("adzuna_app_id", "Adzuna App ID", "Optional free-tier Adzuna App ID."),
     ("adzuna_app_key", "Adzuna App Key", "Optional free-tier Adzuna App Key."),
     ("jooble_api_key", "Jooble API Key", "Optional free-tier Jooble API key."),

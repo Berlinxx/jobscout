@@ -355,25 +355,30 @@ def fetch_arbeitnow():
     return results
 
 
-def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant OR python automation"):
-    """Fetch jobs from RapidAPI JSearch (requires free-tier X-RapidAPI-Key)."""
+def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant OR python automation Philippines"):
+    """Fetch jobs from OpenWeb Ninja JSearch search-v2 (requires X-API-Key)."""
     key = str(api_key or "").strip()
     if not key:
         return []
     headers = {
         **_REQUEST_HEADERS,
-        "X-RapidAPI-Key": key,
-        "X-RapidAPI-Host": "jsearch.p.rapidapi.com",
+        "X-API-Key": key,
     }
     response = requests.get(
-        "https://jsearch.p.rapidapi.com/search",
-        params={"query": query, "page": 1, "num_pages": 1},
+        "https://api.openwebninja.com/jsearch/search-v2",
+        params={"query": query},
         headers=headers,
         timeout=20,
     )
     response.raise_for_status()
     payload = _decode_json_utf8(response)
-    items = payload.get("data", []) if isinstance(payload, dict) else []
+    data = payload.get("data", []) if isinstance(payload, dict) else []
+    if isinstance(data, dict):
+        items = data.get("jobs", [])
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
     results = []
     for item in (items or [])[:50]:
         if not isinstance(item, dict):
