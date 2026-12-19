@@ -15,7 +15,20 @@ SOURCE_CHOICES = (
     ("jobicy", "Jobicy"),
     ("himalayas", "Himalayas"),
     ("remoteok", "RemoteOK"),
+    ("themuse", "The Muse"),
+    ("arbeitnow", "Arbeitnow"),
+    ("jsearch", "JSearch (key)"),
+    ("adzuna", "Adzuna (key)"),
+    ("jooble", "Jooble (key)"),
 )
+OPTIONAL_KEY_FIELDS = (
+    ("jsearch_api_key", "JSearch (RapidAPI Key)", "Optional free-tier RapidAPI key for JSearch."),
+    ("adzuna_app_id", "Adzuna App ID", "Optional free-tier Adzuna App ID."),
+    ("adzuna_app_key", "Adzuna App Key", "Optional free-tier Adzuna App Key."),
+    ("jooble_api_key", "Jooble API Key", "Optional free-tier Jooble API key."),
+    ("themuse_api_key", "The Muse API Key (optional)", "Optional key to raise The Muse rate limit."),
+)
+KEYED_SOURCES = {"jsearch", "adzuna", "jooble"}
 BOARD_CHOICES = (
     ("greenhouse", "Greenhouse"),
     ("lever", "Lever"),
@@ -52,6 +65,9 @@ class SettingsModal:
         self.status_var = None
         self.source_vars = {}
         self.board_vars = {}
+        self.extra_key_vars = {}
+        self.extra_key_entries = {}
+        self._extra_shown = False
         self._shown = False
         self._testing = False
         self._test_queue = None
@@ -77,7 +93,7 @@ class SettingsModal:
         window.bind("<Escape>", lambda _event: self.close())
         self.window = window
 
-        body = ctk.CTkFrame(window, fg_color=theme.PANEL, corner_radius=theme.CARD_RADIUS)
+        body = ctk.CTkScrollableFrame(window, fg_color=theme.PANEL, corner_radius=theme.CARD_RADIUS)
         body.pack(fill="both", expand=True, padx=16, pady=16)
 
         ctk.CTkLabel(
@@ -202,13 +218,51 @@ class SettingsModal:
             ).pack(side="left", fill="x", expand=True)
             self.board_vars[board_key] = board_var
 
+        ctk.CTkFrame(body, height=1, fg_color=theme.BORDER).pack(
+            fill="x", padx=18, pady=(10, 8)
+        )
+        extra_header = ctk.CTkFrame(body, fg_color="transparent")
+        extra_header.pack(fill="x", padx=18, pady=(0, 4))
+        ctk.CTkLabel(
+            extra_header, text="Optional Free API Keys (More Jobs)",
+            font=theme.HEADING_FONT, text_color=theme.TEXT, anchor="w",
+        ).pack(side="left")
+        self.extra_reveal_button = ctk.CTkButton(
+            extra_header, text="Show", width=64, height=28, font=theme.FONT,
+            fg_color=theme.INPUT, hover_color=theme.BORDER,
+            text_color=theme.TEXT, command=self._toggle_extra_reveal,
+        )
+        self.extra_reveal_button.pack(side="right")
+
+        self.extra_key_vars = {}
+        self.extra_key_entries = {}
+        for key_name, key_label, key_tip in OPTIONAL_KEY_FIELDS:
+            krow = ctk.CTkFrame(body, fg_color="transparent")
+            krow.pack(fill="x", padx=18, pady=2)
+            lbl = ctk.CTkLabel(
+                krow, text=key_label, width=190, anchor="w",
+                font=theme.FONT, text_color=theme.MUTED,
+            )
+            lbl.pack(side="left")
+            kvar = tk.StringVar()
+            kentry = ctk.CTkEntry(
+                krow, textvariable=kvar, show="*", height=32, font=theme.FONT,
+                fg_color=theme.INPUT, border_color=theme.BORDER,
+                text_color=theme.TEXT, placeholder_text="optional",
+            )
+            kentry.pack(side="left", fill="x", expand=True)
+            theme.attach_tooltip(kentry, key_tip)
+            theme.attach_tooltip(lbl, key_tip)
+            self.extra_key_vars[key_name] = kvar
+            self.extra_key_entries[key_name] = kentry
+
         self.save_sources_button = ctk.CTkButton(
             body, text="Save Job Sources", width=150, height=34,
             font=theme.FONT, fg_color=theme.ACCENT,
             hover_color=theme.ACCENT_HOVER, text_color="#ffffff",
             command=self.save_sources,
         )
-        self.save_sources_button.pack(anchor="e", padx=18, pady=(8, 16))
+        self.save_sources_button.pack(anchor="e", padx=18, pady=(10, 16))
 
         self._load_key()
         self._load_sources()
@@ -250,7 +304,8 @@ class SettingsModal:
         if not isinstance(sources, dict):
             sources = {}
         for source_key, source_var in self.source_vars.items():
-            source_var.set(bool(sources.get(source_key, True)))
+            default_on = source_key not in KEYED_SOURCES
+            source_var.set(bool(sources.get(source_key, default_on)))
 
         boards = config.get("custom_boards")
         if not isinstance(boards, dict):
@@ -262,12 +317,17 @@ class SettingsModal:
             else:
                 board_var.set(str(value or ""))
 
+        for key_name, key_var in self.extra_key_vars.items():
+            raw = config.get(key_name)
+            key_var.set(raw.strip() if isinstance(raw, str) else "")
+
     def save_sources(self):
         config = self._config()
         sources = {
-            key: True
+            key: (key not in KEYED_SOURCES)
             for key in (
                 "remotive", "jobicy", "himalayas", "remoteok",
+                "themuse", "arbeitnow", "jsearch", "adzuna", "jooble",
                 "greenhouse", "lever", "ashby",
             )
         }
@@ -287,6 +347,13 @@ class SettingsModal:
         for board_key, board_var in self.board_vars.items():
             boards[board_key] = _split_slugs(board_var.get())
         config["custom_boards"] = boards
+
+        for key_name, key_var in self.extra_key_vars.items():
+            value = str(key_var.get() or "").strip()
+            if value:
+                config[key_name] = value
+            else:
+                config.pop(key_name, None)
 
         try:
             paths.save_config(config)
@@ -396,6 +463,19 @@ class SettingsModal:
         try:
             self.key_entry.configure(show="" if self._shown else "*")
             self.reveal_button.configure(text="Hide" if self._shown else "Show")
+        except tk.TclError:
+            pass
+
+    def _toggle_extra_reveal(self):
+        self._extra_shown = not self._extra_shown
+        show_char = "" if self._extra_shown else "*"
+        for entry in self.extra_key_entries.values():
+            try:
+                entry.configure(show=show_char)
+            except tk.TclError:
+                pass
+        try:
+            self.extra_reveal_button.configure(text="Hide" if self._extra_shown else "Show")
         except tk.TclError:
             pass
 

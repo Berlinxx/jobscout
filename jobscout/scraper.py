@@ -19,12 +19,33 @@ DEFAULT_SOURCES = {
     "jobicy": True,
     "himalayas": True,
     "remoteok": True,
+    "themuse": True,
+    "arbeitnow": True,
+    "jsearch": False,
+    "adzuna": False,
+    "jooble": False,
     "greenhouse": True,
     "lever": True,
     "ashby": True,
 }
 
 _CUSTOM_BOARDS = ("greenhouse", "lever", "ashby")
+_OPTIONAL_KEY_NAMES = (
+    "jsearch_api_key",
+    "adzuna_app_id",
+    "adzuna_app_key",
+    "jooble_api_key",
+    "themuse_api_key",
+)
+
+
+def _redact_secrets(message, secrets):
+    text = str(message or "")
+    for secret in secrets or ():
+        value = str(secret or "").strip()
+        if value:
+            text = text.replace(value, "[redacted]")
+    return text
 
 
 def _slugs(env_name, configured):
@@ -35,7 +56,7 @@ def _slugs(env_name, configured):
 
 
 def _load_source_config():
-    """Read enabled sources and custom board slugs from config.json."""
+    """Read enabled sources, custom board slugs, and optional keys from config.json."""
     try:
         config = paths.load_config()
     except Exception:
@@ -60,7 +81,11 @@ def _load_source_config():
                 boards[name] = [
                     str(slug).strip() for slug in value if str(slug).strip()
                 ]
-    return enabled, boards
+    keys = {
+        name: str(config.get(name) or "").strip()
+        for name in _OPTIONAL_KEY_NAMES
+    }
+    return enabled, boards, keys
 
 
 def _strip_html(s):
@@ -161,9 +186,11 @@ def fetch_ashby(slug):
     ]
 
 
-def fetch_remotive():
+def fetch_remotive(category: str = ""):
+    params = {"category": category.strip()} if str(category or "").strip() else None
     response = requests.get(
         "https://remotive.com/api/remote-jobs",
+        params=params,
         timeout=20,
         headers=_REQUEST_HEADERS,
     )
@@ -179,9 +206,13 @@ def fetch_remotive():
     ]
 
 
-def fetch_jobicy():
+def fetch_jobicy(tag: str = ""):
+    params = {"count": 50}
+    if str(tag or "").strip():
+        params["tag"] = str(tag).strip()
     response = requests.get(
-        "https://jobicy.com/api/v2/remote-jobs?count=50",
+        "https://jobicy.com/api/v2/remote-jobs",
+        params=params,
         timeout=20,
         headers=_REQUEST_HEADERS,
     )
@@ -226,9 +257,10 @@ def fetch_himalayas():
     return results
 
 
-def fetch_remoteok():
+def fetch_remoteok(tag: str = ""):
+    url = f"https://remoteok.com/api?tag={str(tag).strip()}" if str(tag or "").strip() else "https://remoteok.com/api"
     response = requests.get(
-        "https://remoteok.com/api",
+        url,
         timeout=20,
         headers=_REQUEST_HEADERS,
     )
@@ -248,6 +280,182 @@ def fetch_remoteok():
                 "remoteok", item.get("company"), item.get("position"),
                 item.get("location") or "Remote", item_url,
                 item.get("description"),
+            )
+        )
+    return results
+
+
+def fetch_themuse(api_key: str = ""):
+    """Fetch remote jobs from The Muse public API (up to 2 pages)."""
+    results = []
+    for page in (1, 2):
+        params = {"page": page}
+        if str(api_key or "").strip():
+            params["api_key"] = str(api_key).strip()
+        response = requests.get(
+            "https://www.themuse.com/api/public/jobs",
+            params=params,
+            timeout=20,
+            headers=_REQUEST_HEADERS,
+        )
+        response.raise_for_status()
+        payload = _decode_json_utf8(response)
+        items = payload.get("results", []) if isinstance(payload, dict) else []
+        if not items:
+            break
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            company = (item.get("company") or {}).get("name") or ""
+            locations = item.get("locations") or []
+            loc = ", ".join(
+                str(entry.get("name") or "") for entry in locations if isinstance(entry, dict) and entry.get("name")
+            )
+            refs = item.get("refs") or {}
+            results.append(
+                normalize(
+                    "themuse",
+                    company,
+                    item.get("name"),
+                    loc or "Remote",
+                    refs.get("landing_page") or "",
+                    item.get("contents") or "",
+                )
+            )
+    return results
+
+
+def fetch_arbeitnow():
+    """Fetch jobs from the keyless Arbeitnow public job-board API."""
+    response = requests.get(
+        "https://www.arbeitnow.com/api/job-board-api",
+        timeout=20,
+        headers=_REQUEST_HEADERS,
+    )
+    response.raise_for_status()
+    payload = _decode_json_utf8(response)
+    items = payload.get("data", []) if isinstance(payload, dict) else []
+    results = []
+    for item in (items or [])[:100]:
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("location") or ("Remote" if item.get("remote") else "")
+        if item.get("remote") and "remote" not in str(loc).lower():
+            loc = f"{loc} (Remote)".strip()
+        results.append(
+            normalize(
+                "arbeitnow",
+                item.get("company_name"),
+                item.get("title"),
+                loc or "Remote",
+                item.get("url") or "",
+                item.get("description") or "",
+            )
+        )
+    return results
+
+
+def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant OR python automation"):
+    """Fetch jobs from RapidAPI JSearch (requires free-tier X-RapidAPI-Key)."""
+    key = str(api_key or "").strip()
+    if not key:
+        return []
+    headers = {
+        **_REQUEST_HEADERS,
+        "X-RapidAPI-Key": key,
+        "X-RapidAPI-Host": "jsearch.p.rapidapi.com",
+    }
+    response = requests.get(
+        "https://jsearch.p.rapidapi.com/search",
+        params={"query": query, "page": 1, "num_pages": 1},
+        headers=headers,
+        timeout=20,
+    )
+    response.raise_for_status()
+    payload = _decode_json_utf8(response)
+    items = payload.get("data", []) if isinstance(payload, dict) else []
+    results = []
+    for item in (items or [])[:50]:
+        if not isinstance(item, dict):
+            continue
+        loc_parts = [item.get("job_city"), item.get("job_state"), item.get("job_country")]
+        loc = ", ".join(str(p) for p in loc_parts if p)
+        if item.get("job_is_remote") and "remote" not in loc.lower():
+            loc = f"{loc} (Remote)".strip() if loc else "Remote"
+        results.append(
+            normalize(
+                "jsearch",
+                item.get("employer_name"),
+                item.get("job_title"),
+                loc or "Remote",
+                item.get("job_apply_link") or item.get("job_google_link") or "",
+                item.get("job_description") or "",
+            )
+        )
+    return results
+
+
+def fetch_adzuna(app_id: str, app_key: str, query: str = "remote python automation", country: str = "us"):
+    """Fetch jobs from Adzuna API (requires free-tier app_id and app_key)."""
+    aid = str(app_id or "").strip()
+    akey = str(app_key or "").strip()
+    if not aid or not akey:
+        return []
+    cc = str(country or "us").strip().lower() or "us"
+    response = requests.get(
+        f"https://api.adzuna.com/v1/api/jobs/{cc}/search/1",
+        params={"app_id": aid, "app_key": akey, "what": query, "results_per_page": 30},
+        headers=_REQUEST_HEADERS,
+        timeout=20,
+    )
+    response.raise_for_status()
+    payload = _decode_json_utf8(response)
+    items = payload.get("results", []) if isinstance(payload, dict) else []
+    results = []
+    for item in (items or [])[:50]:
+        if not isinstance(item, dict):
+            continue
+        company = (item.get("company") or {}).get("display_name") or ""
+        loc = (item.get("location") or {}).get("display_name") or "Remote"
+        results.append(
+            normalize(
+                "adzuna",
+                company,
+                item.get("title"),
+                loc,
+                item.get("redirect_url") or "",
+                item.get("description") or "",
+            )
+        )
+    return results
+
+
+def fetch_jooble(api_key: str, keywords: str = "remote automation python"):
+    """Fetch jobs from Jooble API (POST JSON with free-tier api_key)."""
+    key = str(api_key or "").strip()
+    if not key:
+        return []
+    response = requests.post(
+        f"https://jooble.org/api/{key}",
+        json={"keywords": keywords, "location": "remote"},
+        headers={**_REQUEST_HEADERS, "Content-Type": "application/json"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    payload = _decode_json_utf8(response)
+    items = payload.get("jobs", []) if isinstance(payload, dict) else []
+    results = []
+    for item in (items or [])[:50]:
+        if not isinstance(item, dict):
+            continue
+        results.append(
+            normalize(
+                "jooble",
+                item.get("company"),
+                item.get("title"),
+                item.get("location") or "Remote",
+                item.get("link") or "",
+                item.get("snippet") or "",
             )
         )
     return results
@@ -285,7 +493,8 @@ def fetch_jobspy():
 
 
 def scrape_all(log=print) -> list[dict]:
-    enabled, boards = _load_source_config()
+    enabled, boards, keys = _load_source_config()
+    secret_values = [v for v in keys.values() if v]
     tasks = []
     for source, env_name, fetcher in (
         ("greenhouse", "JOBSCOUT_GREENHOUSE_SLUGS", fetch_greenhouse),
@@ -295,35 +504,39 @@ def scrape_all(log=print) -> list[dict]:
         if not enabled.get(source, True):
             continue
         for slug in _slugs(env_name, boards.get(source, [])):
-            tasks.append((source, slug, fetcher))
-    for source, fetcher in (
-        ("remotive", fetch_remotive),
-        ("jobicy", fetch_jobicy),
-        ("himalayas", fetch_himalayas),
-        ("remoteok", fetch_remoteok),
+            tasks.append((source, slug, fetcher, (slug,)))
+    for source, fetcher, args in (
+        ("remotive", fetch_remotive, ()),
+        ("jobicy", fetch_jobicy, ()),
+        ("himalayas", fetch_himalayas, ()),
+        ("remoteok", fetch_remoteok, ()),
+        ("themuse", fetch_themuse, (keys.get("themuse_api_key", ""),)),
+        ("arbeitnow", fetch_arbeitnow, ()),
     ):
         if enabled.get(source, True):
-            tasks.append((source, "", fetcher))
+            tasks.append((source, "", fetcher, args))
+    # Optional BYOK sources (skipped silently unless toggle ON and key(s) present)
+    if enabled.get("jsearch", False) and keys.get("jsearch_api_key"):
+        tasks.append(("jsearch", "", fetch_jsearch, (keys["jsearch_api_key"],)))
+    if enabled.get("adzuna", False) and keys.get("adzuna_app_id") and keys.get("adzuna_app_key"):
+        tasks.append(("adzuna", "", fetch_adzuna, (keys["adzuna_app_id"], keys["adzuna_app_key"])))
+    if enabled.get("jooble", False) and keys.get("jooble_api_key"):
+        tasks.append(("jooble", "", fetch_jooble, (keys["jooble_api_key"],)))
 
     results = {}
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = {
-            index: (
-                task,
-                executor.submit(task[2], task[1])
-                if task[1]
-                else executor.submit(task[2]),
-            )
+            index: (task, executor.submit(task[2], *task[3]))
             for index, task in enumerate(tasks)
         }
         for index, (task, future) in futures.items():
-            source, slug, _fetcher = task
+            source, slug, _fetcher, _args = task
             label = f"{source} ({slug})" if slug else source
             try:
                 results[index] = future.result()
             except Exception as exc:
                 results[index] = None
-                log(f"{label}: fetch failed: {exc}")
+                log(_redact_secrets(f"{label}: fetch failed: {exc}", secret_values))
 
     all_jobs = []
     for source in dict.fromkeys(task[0] for task in tasks):
