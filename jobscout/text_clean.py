@@ -144,10 +144,8 @@ def _format_amount(value) -> str:
 
 
 def format_salary_range(min_val, max_val, currency="", period="") -> str:
-    """Format numeric min/max salary values cleanly (e.g., '$60k–$80k/yr', '$25–$35/hr')."""
+    """Format numeric min/max salary values cleanly (e.g., '$60k–$80k/yr', '350k–550k/yr')."""
     sym = _CURRENCY_SYMBOLS.get(str(currency or "").strip().upper(), str(currency or "").strip())
-    if not sym and (min_val or max_val):
-        sym = "$"
     suf = _PERIOD_SUFFIXES.get(str(period or "").strip().upper(), "")
     lo = _format_amount(min_val) if min_val not in (None, "", 0, "0") else ""
     hi = _format_amount(max_val) if max_val not in (None, "", 0, "0") else ""
@@ -284,6 +282,9 @@ def append_php_conversion(salary_text: str, rates: dict | None = None) -> str:
     except ValueError:
         return raw
     unit = (match.group("unit") or "").replace(" ", "").lower()
+    # Sanity guard: '$' annual amounts >= 300k without explicit 'USD' are often mislabeled PHP salaries.
+    if match.group("curr").strip() == "$" and unit == "/yr" and min_val >= 300000:
+        return raw
     php_min = min_val / rate_f
     if max_val > 0 and max_val != min_val:
         php_max = max_val / rate_f

@@ -476,6 +476,11 @@ def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant
         if item.get("job_is_remote") and "remote" not in loc.lower():
             loc = f"{loc} (Remote)".strip() if loc else "Remote"
         best_url = _pick_best_apply_url(item)
+        js_currency = str(item.get("job_salary_currency") or "").strip().upper()
+        if not js_currency:
+            ph_blob = f"{loc} {best_url} {item.get('job_description') or ''}".lower()
+            if "philippines" in ph_blob or "/ph/job/" in ph_blob:
+                js_currency = "PHP"
         results.append(
             normalize(
                 "jsearch",
@@ -487,7 +492,7 @@ def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant
                 salary=format_salary_range(
                     item.get("job_min_salary"),
                     item.get("job_max_salary"),
-                    item.get("job_salary_currency") or "USD",
+                    js_currency,
                     item.get("job_salary_period") or "",
                 ),
             )
