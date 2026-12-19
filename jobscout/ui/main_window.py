@@ -5,6 +5,7 @@ import queue
 import threading
 import traceback
 import webbrowser
+from urllib.parse import quote_plus
 from datetime import datetime
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -388,7 +389,13 @@ class JobScoutApp:
             fg_color=INPUT, hover_color=BORDER, text_color=TEXT,
             font=FONT, command=self._copy_this_job,
         )
-        self.copy_job_button.pack(side="left")
+        self.copy_job_button.pack(side="left", padx=(0, 8))
+        self.find_direct_button = ctk.CTkButton(
+            card_actions, text="Find Direct", width=108, height=34,
+            fg_color=INPUT, hover_color=BORDER, text_color=MUTED,
+            font=FONT, command=self._find_direct_posting,
+        )
+        self.find_direct_button.pack(side="left")
 
         self.description_text = ctk.CTkTextbox(
             right, wrap="word", font=("Segoe UI", 13), fg_color=INPUT,
@@ -515,6 +522,10 @@ class JobScoutApp:
         theme.attach_tooltip(self.search_entry, "Search title, company, source, or description (Ctrl+F).")
         # Preview & Footer
         theme.attach_tooltip(self.open_apply_button, "Open this job listing in your browser (O).")
+        theme.attach_tooltip(
+            self.find_direct_button,
+            "Link broken or paywalled? Searches Google for the company's real career page.",
+        )
         theme.attach_tooltip(self.copy_job_button, "Copy a prompt pack for this job to paste into any AI (C).")
         theme.attach_tooltip(self.copy_button, "Copy the top visible jobs as one prompt pack for any AI.")
         theme.attach_tooltip(self.status_buttons["saved"], "Move this job to Saved (S).")
@@ -991,6 +1002,9 @@ class JobScoutApp:
             str(warning) for warning in explanation.get("warnings", [])
             if str(warning).strip()
         ]
+        job_url_low = str(job.get("url", "") or "").lower()
+        if any(dom in job_url_low for dom in ("jobleads.com", "jobgether.com", "praxy.me")):
+            warnings.append("Aggregator link — may redirect or expire; try Find Direct if broken")
         self.preview_warnings_var.set(
             "⚠ " + "  ·  ".join(warnings) if warnings else ""
         )
@@ -1251,6 +1265,21 @@ class JobScoutApp:
                 self._set_message("Opened job link.", SUCCESS)
         except Exception:
             self._error("Could not open the job link")
+
+    def _find_direct_posting(self):
+        job = self._selected_job()
+        if not job:
+            self._set_message("Select a job first.", WARNING)
+            return
+        company = str(job.get("company", "") or "").strip()
+        title = str(job.get("title", "") or "").strip()
+        query = f'"{company}" "{title}" apply'.strip()
+        url = f"https://www.google.com/search?q={quote_plus(query)}"
+        try:
+            webbrowser.open(url, new=2)
+            self._set_message("Opened Google search for direct posting.", SUCCESS)
+        except Exception:
+            self._error("Could not open browser search")
 
     def _set_status(self, status):
         job = self._selected_job()

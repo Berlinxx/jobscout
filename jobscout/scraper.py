@@ -355,6 +355,65 @@ def fetch_arbeitnow():
     return results
 
 
+_AGGREGATOR_DOMAINS = (
+    "jobleads.com",
+    "jobgether.com",
+    "praxy.me",
+    "theladders.com",
+    "glassdoor.fr",
+)
+
+_PREFERRED_APPLY_DOMAINS = (
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "myworkdayjobs.com",
+    "smartrecruiters.com",
+    "linkedin.com",
+    "indeed.com",
+    "jobstreet",
+)
+
+
+def _is_aggregator_url(url: str) -> bool:
+    low = str(url or "").lower()
+    return any(dom in low for dom in _AGGREGATOR_DOMAINS)
+
+
+def _pick_best_apply_url(item: dict) -> str:
+    """Choose the best direct/ATS apply URL, penalizing known aggregator domains."""
+    candidates = []
+    apply_options = item.get("apply_options")
+    if isinstance(apply_options, list):
+        for opt in apply_options:
+            if isinstance(opt, dict) and opt.get("apply_link"):
+                candidates.append(str(opt["apply_link"]).strip())
+    for key in ("job_apply_link", "job_google_link"):
+        val = item.get(key)
+        if val and str(val).strip():
+            candidates.append(str(val).strip())
+
+    if not candidates:
+        return ""
+
+    def _score(url: str) -> tuple[int, int]:
+        low = url.lower()
+        if any(dom in low for dom in _AGGREGATOR_DOMAINS):
+            return (0, 0)
+        if any(dom in low for dom in _PREFERRED_APPLY_DOMAINS):
+            return (3, 0)
+        return (2, 0)
+
+    best_idx = 0
+    best_score = _score(candidates[0])
+    for idx, cand in enumerate(candidates[1:], start=1):
+        sc = _score(cand)
+        if sc > best_score:
+            best_score = sc
+            best_idx = idx
+    return candidates[best_idx]
+
+
 def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant OR python automation Philippines"):
     """Fetch jobs from OpenWeb Ninja JSearch search-v2 (requires X-API-Key)."""
     key = str(api_key or "").strip()
@@ -387,13 +446,14 @@ def fetch_jsearch(api_key: str, query: str = "remote technical virtual assistant
         loc = ", ".join(str(p) for p in loc_parts if p)
         if item.get("job_is_remote") and "remote" not in loc.lower():
             loc = f"{loc} (Remote)".strip() if loc else "Remote"
+        best_url = _pick_best_apply_url(item)
         results.append(
             normalize(
                 "jsearch",
                 item.get("employer_name"),
                 item.get("job_title"),
                 loc or "Remote",
-                item.get("job_apply_link") or item.get("job_google_link") or "",
+                best_url,
                 item.get("job_description") or "",
             )
         )
